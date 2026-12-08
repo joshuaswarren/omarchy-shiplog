@@ -73,6 +73,7 @@ Settings live inline on the plugin entry in `~/.config/omarchy/shell.json`:
   "countCommits": true,
   "countMergedPrs": true,
   "countClosedIssues": true,
+  "githubLogin": "joshuaswarren",
   "hideWhenZero": false,
   "dayBoundary": "00:00",
   "recapDir": ""
@@ -80,6 +81,7 @@ Settings live inline on the plugin entry in `~/.config/omarchy/shell.json`:
 ```
 
 - Add `"local"` to `sources` to scan repos one level under each `localRepoDirs` entry. The scan counts commits made under each repo's own `user.email`. Local-only commits show the repo path instead of a link. They work offline.
+- `githubLogin` is the only author the widget counts. The GitHub search runs with `author:<githubLogin>` and every returned item is additionally filtered by the login GitHub itself names on it, so a machine whose `gh` is authenticated as another account can never count that account's orgs (it warns in the log when the two differ).
 - `pollMinutes` is clamped to a 5-minute minimum.
 - `dayBoundary` (`"HH:MM"`) lets the "day" end at 04:00 for night owls. Counts reset at the boundary. The finished day moves into the week strip.
 - `recapDir` turns on the recap archive. Empty disables it. Set it to a directory (`"~/Documents/shiplog"`) and each day's log is saved there as `YYYY-MM-DD.md`: automatically when the day rolls over (only for days that shipped something), and on demand with the `s` key or the `save` IPC method. The filename is always generated from the date, the write is atomic, and a failed write changes nothing.

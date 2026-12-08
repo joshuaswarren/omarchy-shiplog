@@ -82,11 +82,32 @@ function repoFromRepositoryUrl(url) {
   return at === -1 ? "" : text.slice(at + 7)
 }
 
+// A search item counts only when GitHub itself attributes it to `login`.
+// The author: qualifier is the query's own filter, but a wrong or missing
+// qualifier once counted whole orgs (the M5 widget counted 600+ PRs from
+// other maintainers): the panel trusts only items whose author login the
+// response names exactly. An empty login counts nothing — a misconfigured
+// widget must show zero, not everyone's work. Logins compare without case:
+// GitHub accounts are case-insensitive, so a config that spells
+// JoshuaSWarren still matches the API's canonical joshuaswarren.
+function authoredBy(items, login) {
+  var want = String(login === undefined || login === null ? "" : login).toLowerCase()
+  if (want === "") return []
+  var out = []
+  for (var i = 0; i < items.length; i++) {
+    var entry = items[i]
+    if (!entry || typeof entry !== "object") continue
+    var who = entry.user && typeof entry.user === "object" ? String(entry.user.login || "") : ""
+    if (who !== "" && who.toLowerCase() === want) out.push(entry)
+  }
+  return out
+}
+
 // /search/issues response body: one shared item shape for PRs and issues.
 // ts falls back merged_at -> closed_at -> updated_at; an item with no
 // parsable timestamp is dropped rather than shipped with NaN.
-function normalizeSearchIssueItems(jsonText, type) {
-  var list = safeParseSearchItems(jsonText)
+function normalizeSearchIssueItems(jsonText, type, login) {
+  var list = authoredBy(safeParseSearchItems(jsonText), login)
   var out = []
   for (var i = 0; i < list.length; i++) {
     var entry = list[i]
@@ -110,18 +131,31 @@ function normalizeSearchIssueItems(jsonText, type) {
   return out
 }
 
-function normalizeSearchPrs(jsonText) {
-  return normalizeSearchIssueItems(jsonText, "pr")
+function normalizeSearchPrs(jsonText, login) {
+  return normalizeSearchIssueItems(jsonText, "pr", login)
 }
 
-function normalizeSearchIssues(jsonText) {
-  return normalizeSearchIssueItems(jsonText, "issue")
+function normalizeSearchIssues(jsonText, login) {
+  return normalizeSearchIssueItems(jsonText, "issue", login)
 }
 
 // /search/commits response body. Commit search indexes default branches
 // only; any-branch and non-GitHub coverage comes from the local source.
-function normalizeSearchCommits(jsonText) {
+// The same author rule as the issue searches: GitHub must attribute the
+// commit to `login` (entry.author.login, the GitHub user — not the git
+// author name inside entry.commit.author) before it counts.
+function normalizeSearchCommits(jsonText, login) {
+  var want = String(login === undefined || login === null ? "" : login).toLowerCase()
   var list = safeParseSearchItems(jsonText)
+  if (want === "") return []
+  var kept = []
+  for (var i = 0; i < list.length; i++) {
+    var entry = list[i]
+    if (!entry || typeof entry !== "object") continue
+    var who = entry.author && typeof entry.author === "object" ? String(entry.author.login || "") : ""
+    if (who !== "" && who.toLowerCase() === want) kept.push(entry)
+  }
+  list = kept
   var out = []
   for (var i = 0; i < list.length; i++) {
     var entry = list[i]

@@ -101,7 +101,7 @@ test("dayKey: invalid input yields empty key without throwing", () => {
 
 test("normalizeSearchPrs: real /search/issues fixture parses to contract items", () => {
   const raw = JSON.parse(REAL_PRS)
-  const items = M.normalizeSearchPrs(REAL_PRS)
+  const items = M.normalizeSearchPrs(REAL_PRS, "joshuaswarren")
   assert.equal(items.length, raw.items.length)
   for (const item of items) {
     assert.equal(item.type, "pr")
@@ -123,7 +123,7 @@ test("normalizeSearchPrs: real /search/issues fixture parses to contract items",
 })
 
 test("normalizeSearchPrs: merged_at wins over closed_at/updated_at; missing pull_request block falls back", () => {
-  const items = M.normalizeSearchPrs(fixture("search-prs.synthetic.json"))
+  const items = M.normalizeSearchPrs(fixture("search-prs.synthetic.json"), "joshuaswarren")
   assert.equal(items.length, 3)
   assert.equal(items[0].ts, Date.parse("2026-08-21T09:00:00Z"), "merged_at beats later closed_at/updated_at")
   assert.equal(items[0].repo, "acme/widgets")
@@ -132,16 +132,16 @@ test("normalizeSearchPrs: merged_at wins over closed_at/updated_at; missing pull
 })
 
 test("normalizeSearchPrs: empty body, malformed JSON, array body, null input all yield []", () => {
-  assert.deepEqual(M.normalizeSearchPrs(fixture("search-empty.json")), [])
-  assert.deepEqual(M.normalizeSearchPrs(fixture("malformed.json")), [])
-  assert.deepEqual(M.normalizeSearchPrs("[]"), [])
-  assert.deepEqual(M.normalizeSearchPrs('{"total_count": 0}'), [])
-  assert.deepEqual(M.normalizeSearchPrs(""), [])
-  assert.deepEqual(M.normalizeSearchPrs(null), [])
+  assert.deepEqual(M.normalizeSearchPrs(fixture("search-empty.json", "joshuaswarren")), [])
+  assert.deepEqual(M.normalizeSearchPrs(fixture("malformed.json", "joshuaswarren")), [])
+  assert.deepEqual(M.normalizeSearchPrs("[]", "joshuaswarren"), [])
+  assert.deepEqual(M.normalizeSearchPrs('{"total_count": 0}', "joshuaswarren"), [])
+  assert.deepEqual(M.normalizeSearchPrs("", "joshuaswarren"), [])
+  assert.deepEqual(M.normalizeSearchPrs(null, "joshuaswarren"), [])
 })
 
 test("normalizeSearchPrs: items without timestamps dropped, missing fields tolerated", () => {
-  const items = M.normalizeSearchPrs(fixture("search-prs.missing.json"))
+  const items = M.normalizeSearchPrs(fixture("search-prs.missing.json"), "joshuaswarren")
   assert.equal(items.length, 2)
   assert.deepEqual(items[0], {
     type: "pr",
@@ -158,7 +158,7 @@ test("normalizeSearchPrs: items without timestamps dropped, missing fields toler
 
 test("normalizeSearchIssues: real fixture parses; type is issue", () => {
   const raw = JSON.parse(REAL_ISSUES)
-  const items = M.normalizeSearchIssues(REAL_ISSUES)
+  const items = M.normalizeSearchIssues(REAL_ISSUES, "joshuaswarren")
   assert.equal(items.length, raw.items.length)
   for (const item of items) {
     assert.equal(item.type, "issue")
@@ -168,21 +168,21 @@ test("normalizeSearchIssues: real fixture parses; type is issue", () => {
 })
 
 test("normalizeSearchIssues: repository_url variants and closed_at precedence over updated_at", () => {
-  const items = M.normalizeSearchIssues(fixture("search-issues.variants.json"))
+  const items = M.normalizeSearchIssues(fixture("search-issues.variants.json"), "joshuaswarren")
   assert.equal(items.length, 3)
   assert.equal(items[0].repo, "joshuaswarren/remnic")
   assert.equal(items[0].ts, Date.parse("2026-08-21T09:00:00Z"), "closed_at beats updated_at")
   assert.equal(items[1].repo, "", "repository_url without /repos/ yields empty repo")
   assert.equal(items[2].repo, "", "missing repository_url yields empty repo")
-  assert.deepEqual(M.normalizeSearchIssues(fixture("search-empty.json")), [])
-  assert.deepEqual(M.normalizeSearchIssues(fixture("malformed.json")), [])
+  assert.deepEqual(M.normalizeSearchIssues(fixture("search-empty.json", "joshuaswarren")), [])
+  assert.deepEqual(M.normalizeSearchIssues(fixture("malformed.json", "joshuaswarren")), [])
 })
 
 // ---- normalizeSearchCommits ------------------------------------------------
 
 test("normalizeSearchCommits: real /search/commits fixture parses to contract items", () => {
   const raw = JSON.parse(REAL_COMMITS)
-  const items = M.normalizeSearchCommits(REAL_COMMITS)
+  const items = M.normalizeSearchCommits(REAL_COMMITS, "joshuaswarren")
   assert.equal(items.length, raw.items.length)
   for (let i = 0; i < items.length; i++) {
     const item = items[i]
@@ -198,7 +198,7 @@ test("normalizeSearchCommits: real /search/commits fixture parses to contract it
 })
 
 test("normalizeSearchCommits: numeric UTC offsets in author dates parse exactly", () => {
-  const items = M.normalizeSearchCommits(fixture("search-commits.synthetic.json"))
+  const items = M.normalizeSearchCommits(fixture("search-commits.synthetic.json"), "joshuaswarren")
   const offsetTs = Date.parse("2026-08-21T06:28:55.000-05:00")
   assert.ok(Number.isFinite(offsetTs), "sanity: Date.parse accepts the offset form")
   assert.equal(offsetTs, Date.parse("2026-08-21T11:28:55.000Z"), "sanity: offset equals its UTC instant")
@@ -207,14 +207,14 @@ test("normalizeSearchCommits: numeric UTC offsets in author dates parse exactly"
 })
 
 test("normalizeSearchCommits: sha-less and date-less items dropped; repository fallbacks", () => {
-  const items = M.normalizeSearchCommits(fixture("search-commits.synthetic.json"))
+  const items = M.normalizeSearchCommits(fixture("search-commits.synthetic.json"), "joshuaswarren")
   assert.equal(items.length, 3, "missing sha and missing author date each drop an item")
   assert.equal(items[1].repo, "joshuaswarren/allward", "repository_url tail when no repository object")
   assert.equal(items[2].repo, "", "neither repository nor repository_url")
-  assert.deepEqual(M.normalizeSearchCommits(fixture("search-empty.json")), [])
-  assert.deepEqual(M.normalizeSearchCommits(fixture("malformed.json")), [])
-  assert.deepEqual(M.normalizeSearchCommits("[]"), [])
-  assert.deepEqual(M.normalizeSearchCommits(null), [])
+  assert.deepEqual(M.normalizeSearchCommits(fixture("search-empty.json"), "joshuaswarren"), [])
+  assert.deepEqual(M.normalizeSearchCommits(fixture("malformed.json"), "joshuaswarren"), [])
+  assert.deepEqual(M.normalizeSearchCommits("[]", "joshuaswarren"), [])
+  assert.deepEqual(M.normalizeSearchCommits(null, "joshuaswarren"), [])
 })
 
 // ---- normalizeLocalCommits -------------------------------------------------
@@ -542,9 +542,9 @@ test("markdownRecap: empty day renders the zero state", () => {
 
 test("full pipeline: fixtures through merge, group, counts, recap without throwing", () => {
   const start = M.dayStartMs(Date.now(), "00:00")
-  const prs = M.normalizeSearchPrs(REAL_PRS)
-  const issues = M.normalizeSearchIssues(REAL_ISSUES)
-  const commits = M.normalizeSearchCommits(REAL_COMMITS)
+  const prs = M.normalizeSearchPrs(REAL_PRS, "joshuaswarren")
+  const issues = M.normalizeSearchIssues(REAL_ISSUES, "joshuaswarren")
+  const commits = M.normalizeSearchCommits(REAL_COMMITS, "joshuaswarren")
   const local = M.normalizeLocalCommits("eef999\t1787350000\tlocal scan commit\t/home/joshuawarren/src/remnic")
   const merged = M.mergeItems([prs, issues, commits, local], 0)
   const groups = M.groupByRepo(merged)
@@ -552,4 +552,84 @@ test("full pipeline: fixtures through merge, group, counts, recap without throwi
   assert.equal(c.total, merged.length)
   assert.equal(c.total, groups.reduce((n, g) => n + g.items.length, 0))
   assert.ok(M.markdownRecap(merged, "today").startsWith("# Shipped today"))
+})
+
+// ---- author scoping (#10332) ----------------------------------------------
+// The M5 widget once counted whole orgs: with the author qualifier wrong or
+// missing, 400 of 401 merged PRs "shipped yesterday" were other maintainers'.
+// The response is now filtered by the login GitHub itself names on each item.
+
+test("normalizeSearchPrs keeps only items GitHub attributes to the configured author", () => {
+  const body = JSON.stringify({
+    total_count: 3,
+    items: [
+      { user: { login: "joshuaswarren" }, title: "mine", repository_url: "https://api.github.com/repos/joshuaswarren/omarchy-shiplog",
+        html_url: "https://github.com/joshuaswarren/omarchy-shiplog/pull/1",
+        pull_request: { merged_at: "2026-08-21T09:00:00Z" } },
+      { user: { login: "some-maintainer" }, title: "theirs a", repository_url: "https://api.github.com/repos/aurora-silicon/linux",
+        html_url: "https://github.com/aurora-silicon/linux/pull/401",
+        pull_request: { merged_at: "2026-08-21T09:05:00Z" } },
+      { user: { login: "another-maintainer" }, title: "theirs b", repository_url: "https://api.github.com/repos/aurora-silicon/mesa",
+        html_url: "https://github.com/aurora-silicon/mesa/pull/400",
+        pull_request: { merged_at: "2026-08-21T09:10:00Z" } },
+    ],
+  })
+  const items = M.normalizeSearchPrs(body, "joshuaswarren")
+  assert.equal(items.length, 1)
+  assert.equal(items[0].title, "mine")
+})
+
+test("normalizeSearchPrs with an empty login counts nothing", () => {
+  const raw = JSON.stringify({ total_count: 1, items: [
+    { user: { login: "joshuaswarren" }, title: "mine", repository_url: "https://api.github.com/repos/a/b",
+      html_url: "https://github.com/a/b/pull/1", pull_request: { merged_at: "2026-08-21T09:00:00Z" } }] })
+  assert.deepEqual(M.normalizeSearchPrs(raw, ""), [])
+  assert.deepEqual(M.normalizeSearchPrs(raw, undefined), [])
+  assert.deepEqual(M.normalizeSearchPrs(raw, null), [])
+})
+
+test("normalizeSearchIssues drops items whose author is someone else", () => {
+  const body = JSON.stringify({ total_count: 2, items: [
+    { user: { login: "joshuaswarren" }, title: "my issue", repository_url: "https://api.github.com/repos/a/b",
+      html_url: "https://github.com/a/b/issues/1", closed_at: "2026-08-21T09:00:00Z" },
+    { user: { login: "not-me" }, title: "their issue", repository_url: "https://api.github.com/repos/a/b",
+      html_url: "https://github.com/a/b/issues/2", closed_at: "2026-08-21T09:01:00Z" }] })
+  const items = M.normalizeSearchIssues(body, "joshuaswarren")
+  assert.equal(items.length, 1)
+  assert.equal(items[0].title, "my issue")
+})
+
+test("normalizeSearchCommits keeps only commits GitHub attributes to the configured author", () => {
+  const body = JSON.stringify({ total_count: 2, items: [
+    { sha: "a".repeat(40), author: { login: "joshuaswarren" },
+      commit: { author: { date: "2026-08-21T09:00:00Z" }, message: "my commit" },
+      html_url: "https://github.com/a/b/commit/a", repository: { full_name: "a/b" } },
+    { sha: "b".repeat(40), author: { login: "someone-else" },
+      commit: { author: { date: "2026-08-21T09:01:00Z" }, message: "their commit" },
+      html_url: "https://github.com/a/b/commit/b", repository: { full_name: "a/b" } },
+    { sha: "c".repeat(40),
+      commit: { author: { date: "2026-08-21T09:02:00Z" }, message: "no github author at all" },
+      html_url: "https://github.com/a/b/commit/c", repository: { full_name: "a/b" } }] })
+  const items = M.normalizeSearchCommits(body, "joshuaswarren")
+  assert.equal(items.length, 1)
+  assert.equal(items[0].sha, "a".repeat(40))
+  assert.equal(items[0].title, "my commit")
+})
+
+test("author logins compare without case: a JoshuaSWarren config matches canonical joshuaswarren items", () => {
+  const raw = JSON.stringify({ total_count: 2, items: [
+    { user: { login: "joshuaswarren" }, title: "canonical", repository_url: "https://api.github.com/repos/a/b",
+      html_url: "https://github.com/a/b/pull/1", pull_request: { merged_at: "2026-08-21T09:00:00Z" } },
+    { user: { login: "not-me" }, title: "other", repository_url: "https://api.github.com/repos/a/b",
+      html_url: "https://github.com/a/b/pull/2", pull_request: { merged_at: "2026-08-21T09:05:00Z" } }] })
+  const items = M.normalizeSearchPrs(raw, "JoshuaSWarren")
+  assert.equal(items.length, 1)
+  assert.equal(items[0].title, "canonical")
+  const commits = JSON.stringify({ total_count: 1, items: [
+    { sha: "d".repeat(40), author: { login: "JoshuaSWarren" },
+      commit: { author: { date: "2026-08-21T09:00:00Z" }, message: "mixed case commit" },
+      html_url: "https://github.com/a/b/commit/d", repository: { full_name: "a/b" } }] })
+  const got = M.normalizeSearchCommits(commits, "joshuaswarren")
+  assert.equal(got.length, 1)
+  assert.equal(got[0].title, "mixed case commit")
 })
