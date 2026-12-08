@@ -152,13 +152,19 @@ Panel {
   property bool localResponded: false
   property string prDay: ""
   property var prQueue: []
-  property var prCounts: ({})
+  // Last-good exact totals per source: null until the source finishes its
+  // whole window once. A fetch fills the pending map and publishes it only
+  // when every day succeeded, so a failed search keeps the last-good totals.
+  property var prCounts: null
+  property var prPending: ({})
   property string issueDay: ""
   property var issueQueue: []
-  property var issueCounts: ({})
+  property var issueCounts: null
+  property var issuePending: ({})
   property string commitDay: ""
   property var commitQueue: []
-  property var commitCounts: ({})
+  property var commitCounts: null
+  property var commitPending: ({})
 
   property string login: ""
   // Whose work the widget counts. The author: qualifier and the per-item
@@ -196,8 +202,16 @@ Panel {
   // The bar's today numbers are the exact search totals (total_count), not the
   // clipped item list: a 174-PR day must read 174. Local commits join from the
   // item list, which never truncates.
-  readonly property var windowTotals: Model.dayCountsFromTotals(prCounts, issueCounts, commitCounts,
-                                                                Model.dayKey(dayStartMs, dayBoundary), dayBoundary)
+  // No exact totals until every enabled source has delivered: until then the
+  // bar reads the item lists, and persistCounts writes nothing, so a restart
+  // or a failed search never writes a partial day over the cached one.
+  readonly property bool totalsReady: githubEnabled &&
+    (!countMergedPrs || prCounts !== null) && (!countClosedIssues || issueCounts !== null) &&
+    (!countCommits || commitCounts !== null)
+  readonly property var windowTotals: totalsReady
+    ? Model.dayCountsFromTotals(countMergedPrs ? prCounts : {}, countClosedIssues ? issueCounts : {},
+                                countCommits ? commitCounts : {}, Model.dayKey(dayStartMs, dayBoundary), dayBoundary)
+    : ({})
   readonly property var todayCounts: {
     var key = Model.dayKey(dayStartMs, dayBoundary)
     var totals = windowTotals[key]
@@ -433,13 +447,14 @@ Panel {
   function startPrFetch() {
     if (prProc.running || !haveLogin()) return
     prQueue = windowDays()
-    prCounts = {}
+    prPending = {}
     prResponded = false
     nextPrDay()
   }
 
   function nextPrDay() {
     if (prQueue.length == 0) {
+      prCounts = prPending
       prResponded = true
       prError = false
       markFresh()
@@ -457,13 +472,14 @@ Panel {
   function startIssueFetch() {
     if (issueProc.running || !haveLogin()) return
     issueQueue = windowDays()
-    issueCounts = {}
+    issuePending = {}
     issueResponded = false
     nextIssueDay()
   }
 
   function nextIssueDay() {
     if (issueQueue.length === 0) {
+      issueCounts = issuePending
       issueResponded = true
       issueError = false
       markFresh()
@@ -482,13 +498,14 @@ Panel {
   function startCommitFetch() {
     if (commitProc.running || !haveLogin()) return
     commitQueue = windowDays()
-    commitCounts = {}
+    commitPending = {}
     commitResponded = false
     nextCommitDay()
   }
 
   function nextCommitDay() {
     if (commitQueue.length === 0) {
+      commitCounts = commitPending
       commitResponded = true
       commitError = false
       markFresh()
@@ -562,7 +579,7 @@ Panel {
       onStreamFinished: {
         if (!root.searchOk(text)) return
         var parsed = JSON.parse(String(text))
-        root.prCounts[root.prDay] = Number(parsed.total_count) || 0
+        root.prPending[root.prDay] = Number(parsed.total_count) || 0
         // The detail view shows the newest page of today's items; per-day
         // counts above 100 come from total_count, never from items.length.
         if (root.prDay === Model.dayKey(root.dayStartMs, root.dayBoundary))
@@ -580,7 +597,7 @@ Panel {
       onStreamFinished: {
         if (!root.searchOk(text)) return
         var parsed = JSON.parse(String(text))
-        root.issueCounts[root.issueDay] = Number(parsed.total_count) || 0
+        root.issuePending[root.issueDay] = Number(parsed.total_count) || 0
         if (root.issueDay === Model.dayKey(root.dayStartMs, root.dayBoundary))
           root.issueItems = Model.normalizeSearchIssues(text, root.authorLogin)
         root.nextIssueDay()
@@ -596,7 +613,7 @@ Panel {
       onStreamFinished: {
         if (!root.searchOk(text)) return
         var parsed = JSON.parse(String(text))
-        root.commitCounts[root.commitDay] = Number(parsed.total_count) || 0
+        root.commitPending[root.commitDay] = Number(parsed.total_count) || 0
         if (root.commitDay === Model.dayKey(root.dayStartMs, root.dayBoundary))
           root.commitItems = Model.normalizeSearchCommits(text, root.authorLogin)
         root.nextCommitDay()
@@ -663,6 +680,7 @@ Panel {
 
   function persistCounts() {
     if (!stateLoaded) return
+    if (githubEnabled && authorLogin !== "" && !totalsReady) return
     var next = stateObject
     if (!next) return
     // Fold the merged result back into the base so the next merge, and the
