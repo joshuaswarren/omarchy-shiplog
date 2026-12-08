@@ -32,6 +32,37 @@ function formatDayKey(date) {
   return date.getFullYear() + "-" + pad2(date.getMonth() + 1) + "-" + pad2(date.getDate())
 }
 
+// Local ISO stamp with numeric offset ("2026-12-08T00:00:00-06:00") — the form
+// GitHub search accepts in qualified ranges.
+function isoStamp(ms) {
+  var d = new Date(Number(ms))
+  if (isNaN(d.getTime())) return ""
+  var off = -d.getTimezoneOffset()
+  var sign = off < 0 ? "-" : "+"
+  var abs = Math.abs(off)
+  return formatDayKey(d) + "T" + pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds()) + sign + pad2(Math.floor(abs / 60)) + ":" + pad2(abs % 60)
+}
+
+// The boundary time one calendar day after startMs, DST-safe (a 23/25 h day
+// ends at the next day's boundary wall clock, not blindly +86400000).
+function dayEndMs(startMs, boundary) {
+  var d = new Date(Number(startMs))
+  if (isNaN(d.getTime())) return NaN
+  var b = parseBoundary(boundary)
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, b.h, b.m, 0, 0).getTime()
+}
+
+// Qualified range for the search APIs: the local logical day [startMs,
+// dayEndMs) expressed in local-offset ISO stamps, so a UTC-indexed
+// `merged:`/`closed:`/`author-date:` query attributes items to the same
+// logical day the panel buckets by (wAY finding on #7: unqualified D..D
+// ranges are UTC days and skew every non-UTC cell).
+function dayIsoRange(startMs, boundary) {
+  var end = dayEndMs(startMs, boundary)
+  var s = isoStamp(startMs)
+  return s && isFinite(end) ? s + ".." + isoStamp(end) : ""
+}
+
 // Local calendar date of a "YYYY-MM-DD" string, or null when malformed.
 function parseDayKey(key) {
   var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(key === undefined || key === null ? "" : key))

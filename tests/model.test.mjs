@@ -5,7 +5,9 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { readFileSync, writeFileSync, mkdtempSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { execFileSync } from "node:child_process"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import vm from "node:vm"
@@ -16,7 +18,7 @@ const source = readFileSync(join(root, "Model.js"), "utf8")
 const ctx = vm.createContext({})
 vm.runInNewContext(
   source +
-    "\nthis.M = { dayStartMs: dayStartMs, msPerDay: msPerDay, dayKey: dayKey, dayCountsFromTotals: dayCountsFromTotals, normalizeSearchPrs: normalizeSearchPrs," +
+    "\nthis.M = { dayStartMs: dayStartMs, msPerDay: msPerDay, dayKey: dayKey, dayIsoRange: dayIsoRange, dayCountsFromTotals: dayCountsFromTotals, normalizeSearchPrs: normalizeSearchPrs," +
     " normalizeSearchIssues: normalizeSearchIssues, normalizeSearchCommits: normalizeSearchCommits," +
     " normalizeLocalCommits: normalizeLocalCommits," +
     " mergeItems: mergeItems, groupByRepo: groupByRepo, counts: counts," +
@@ -736,3 +738,67 @@ test("dayCountsFromTotals: refuses days outside the fetch window and negative co
 })
 
 
+
+test("dayIsoRange bounds a local logical day, not a UTC day", () => {
+  // wAY finding on #7: bare D..D search ranges are UTC days; evening items
+  // must attribute to the local logical day the cells bucket by. An 18:00
+  // boundary day runs 18:00 -> next-day 18:00 local wall clock.
+  const start = M.dayStartMs(Date.parse(new Date(2026, 11, 8, 19, 0, 0).toISOString()), "18:00")
+  const range = M.dayIsoRange(start, "18:00")
+  assert.ok(range.includes(".."), "start..end shape")
+  const [s, e] = range.split("..")
+  assert.ok(s.includes("T18:00:00"), "range starts at the boundary: " + s)
+  assert.ok(e.includes("T18:00:00"), "range ends at the next boundary: " + e)
+  const off = new Date(start).getTimezoneOffset()
+  const sign = off <= 0 ? "+" : "-"
+  const abs = Math.abs(off)
+  const hh = String(Math.floor(abs / 60)).padStart(2, "0")
+  const mm = String(abs % 60).padStart(2, "0")
+  assert.ok(s.includes(sign + hh + ":" + mm), "local offset present: " + s)
+  const spanHours = (Date.parse(e) - Date.parse(s)) / 3600000
+  assert.ok(spanHours === 23 || spanHours === 24 || spanHours === 25, "DST-safe 24 h day, got " + spanHours)
+})
+
+test("local-commits.sh counts only commits GitHub's search cannot see (origin/HEAD delta)", () => {
+  // wAY finding on #7: 'git log --all' includes pushed commits that the
+  // commit-search total_count already counts, so the bar double-counted a
+  // pushed commit. The script must exclude everything reachable from
+  // origin/HEAD (GitHub indexes the default branch) and keep commits of
+  // origin-less repos (GitHub cannot see them at all).
+  const g = (...args) => execFileSync("git", args, { stdio: ["ignore", "pipe", "pipe"] })
+  const base = mkdtempSync(join(tmpdir(), "shiplog-lc-"))
+  const work = join(base, "w")
+  g("init", "-b", "main", work)
+  g("-C", work, "config", "user.email", "josh@example.test")
+  g("-C", work, "config", "user.name", "Josh")
+  g("-C", work, "config", "commit.gpgsign", "false") // a host-global gpgsign must not fail scratch commits
+  g("-C", work, "config", "core.hooksPath", join(base, "no-hooks")) // the host identity-guard hook is for real commits; scratch repos are exempt
+  const commit = (msg) => {
+    writeFileSync(join(work, msg + ".txt"), msg)
+    g("-C", work, "add", "-A")
+    g("-C", work, "commit", "-q", "-m", msg)
+    return g("-C", work, "rev-parse", "HEAD").toString().trim()
+  }
+  const pushed = commit("pushed")
+  g("clone", "--quiet", "--bare", work, join(base, "o.git"))
+  g("-C", work, "remote", "add", "origin", join(base, "o.git"))
+  g("-C", work, "fetch", "-q", "origin")
+  g("-C", work, "remote", "set-head", "origin", "-a")
+  const unpushed = commit("unpushed")
+  const lone = join(base, "lone")
+  g("init", "-b", "main", lone)
+  g("-C", lone, "config", "user.email", "josh@example.test")
+  g("-C", lone, "config", "user.name", "Josh")
+  g("-C", lone, "config", "commit.gpgsign", "false")
+  g("-C", lone, "config", "core.hooksPath", join(base, "no-hooks"))
+  writeFileSync(join(lone, "x.txt"), "x")
+  g("-C", lone, "add", "-A")
+  g("-C", lone, "commit", "-q", "-m", "lonely")
+  const out = execFileSync("bash", [join(root, "scripts", "local-commits.sh"), "0", base],
+    { stdio: ["ignore", "pipe", "pipe"] }).toString()
+  const shas = out.split("\n").filter(Boolean).map((l) => l.split("\t")[0])
+  assert.ok(!shas.includes(pushed), "a commit reachable from origin/HEAD is GitHub-visible: excluded")
+  assert.ok(shas.includes(unpushed), "an unpushed commit is the local delta: kept")
+  assert.equal(shas.filter((s) => s === g("-C", lone, "rev-parse", "HEAD").toString().trim()).length, 1,
+    "an origin-less repo's commit is kept")
+})

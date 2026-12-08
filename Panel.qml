@@ -258,9 +258,11 @@ Panel {
   // The counting rules the cached numbers were produced under: the author-scope
   // revision plus the login. A change here (an upgrade, or a different githubLogin)
   // invalidates the stored days in the same read, and the exact per-day totals
-  // backfill today and yesterday in the same write — the M5 fix for a cached 600+
-  // that never corrected itself (#10332, #10408), now exact past 100 items/day.
-  readonly property string cacheTag: "author-scope-3:" + authorLogin
+  // backfill today and yesterday in the same write - the M5 fix for a cached 600+
+  // that never corrected itself (#10332, #10408), exact past 100 items/day and
+  // attributed to local logical days (author-scope-4: ISO day ranges + unpushed-only
+  // local commits, wAY's two findings on #7).
+  readonly property string cacheTag: "author-scope-4:" + authorLogin
   readonly property var stateObject: Model.updateStateCache(stateText, todayKey, todayCounts,
                                                             cacheTag, windowTotals)
   readonly property var weekCells: Model.weekStrip(stateObject, todayKey, dayBoundary) || []
@@ -411,17 +413,21 @@ Panel {
     else commitError = false
   }
 
-  // The two days the search window covers. Each source runs one closed-dated
-  // range query per day and counts the response's total_count: items[] truncates
-  // at 100 (Joshua shipped 174 PRs on Dec 8 and 283 on Dec 7 — page 1 clipped
-  // both) but total_count is exact, so per-day counts stay right without
-  // pagination or extra rate cost beyond one query per day.
+  // The two days the search window covers. Each source runs one qualified
+  // range query per local logical day and counts the response's total_count:
+  // items[] truncates at 100 (Joshua shipped 174 PRs on Dec 8 and 283 on
+  // Dec 7 — page 1 clipped both) but total_count is exact, so per-day counts
+  // stay right without pagination or extra rate cost beyond one query per day.
   function windowDays() {
     var today = Model.dayKey(dayStartMs, dayBoundary)
     var start = Model.parseDayKey(today)
     if (!start) return []
     start.setDate(start.getDate() - 1)
-    return [today, Model.formatDayKey(start)]
+    var yesterdayStart = Model.dayStartMs(dayStartMs - 43200000, dayBoundary) // noon back: lands on yesterday's boundary even across DST
+    return [
+      { key: today, startMs: dayStartMs },
+      { key: Model.formatDayKey(start), startMs: yesterdayStart }
+    ]
   }
 
   function startPrFetch() {
@@ -433,15 +439,18 @@ Panel {
   }
 
   function nextPrDay() {
-    if (prQueue.length === 0) {
+    if (prQueue.length == 0) {
       prResponded = true
       prError = false
       markFresh()
       return
     }
-    prDay = prQueue.shift()
+    // The qualified local-day range (wAY finding on #7): a bare D..D range is
+    // a UTC day, which mislabels every non-UTC evening into the next cell.
+    var day = prQueue.shift()
+    prDay = day.key
     prProc.command = ["timeout", "30", "gh", "api", searchPath("issues",
-      [authorTerm(), "is:pr", "is:merged", "merged:" + prDay + ".." + prDay])]
+      [authorTerm(), "is:pr", "is:merged", "merged:" + Model.dayIsoRange(day.startMs, dayBoundary)])]
     prProc.running = true
   }
 
@@ -460,9 +469,10 @@ Panel {
       markFresh()
       return
     }
-    issueDay = issueQueue.shift()
+    var day = issueQueue.shift()
+    issueDay = day.key
     issueProc.command = ["timeout", "30", "gh", "api", searchPath("issues",
-      [authorTerm(), "is:issue", "is:closed", "closed:" + issueDay + ".." + issueDay])]
+      [authorTerm(), "is:issue", "is:closed", "closed:" + Model.dayIsoRange(day.startMs, dayBoundary)])]
     issueProc.running = true
   }
 
@@ -484,9 +494,10 @@ Panel {
       markFresh()
       return
     }
-    commitDay = commitQueue.shift()
+    var day = commitQueue.shift()
+    commitDay = day.key
     commitProc.command = ["timeout", "30", "gh", "api", searchPath("commits",
-      [authorTerm(), "author-date:" + commitDay + ".." + commitDay])]
+      [authorTerm(), "author-date:" + Model.dayIsoRange(day.startMs, dayBoundary)])]
     commitProc.running = true
   }
 
