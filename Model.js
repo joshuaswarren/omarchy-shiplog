@@ -87,16 +87,18 @@ function repoFromRepositoryUrl(url) {
 // qualifier once counted whole orgs (the M5 widget counted 600+ PRs from
 // other maintainers): the panel trusts only items whose author login the
 // response names exactly. An empty login counts nothing — a misconfigured
-// widget must show zero, not everyone's work.
+// widget must show zero, not everyone's work. Logins compare without case:
+// GitHub accounts are case-insensitive, so a config that spells
+// JoshuaSWarren still matches the API's canonical joshuaswarren.
 function authoredBy(items, login) {
-  var want = String(login === undefined || login === null ? "" : login)
+  var want = String(login === undefined || login === null ? "" : login).toLowerCase()
   if (want === "") return []
   var out = []
   for (var i = 0; i < items.length; i++) {
     var entry = items[i]
     if (!entry || typeof entry !== "object") continue
     var who = entry.user && typeof entry.user === "object" ? String(entry.user.login || "") : ""
-    if (who === want) out.push(entry)
+    if (who !== "" && who.toLowerCase() === want) out.push(entry)
   }
   return out
 }
@@ -143,7 +145,7 @@ function normalizeSearchIssues(jsonText, login) {
 // commit to `login` (entry.author.login, the GitHub user — not the git
 // author name inside entry.commit.author) before it counts.
 function normalizeSearchCommits(jsonText, login) {
-  var want = String(login === undefined || login === null ? "" : login)
+  var want = String(login === undefined || login === null ? "" : login).toLowerCase()
   var list = safeParseSearchItems(jsonText)
   if (want === "") return []
   var kept = []
@@ -151,7 +153,7 @@ function normalizeSearchCommits(jsonText, login) {
     var entry = list[i]
     if (!entry || typeof entry !== "object") continue
     var who = entry.author && typeof entry.author === "object" ? String(entry.author.login || "") : ""
-    if (who === want) kept.push(entry)
+    if (who !== "" && who.toLowerCase() === want) kept.push(entry)
   }
   list = kept
   var out = []

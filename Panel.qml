@@ -155,10 +155,13 @@ Panel {
   // Whose work the widget counts. The author: qualifier and the per-item
   // filter both use this configured login, never the account `gh api user`
   // answers with: a machine authed as another account once counted that
-  // account's orgs (600+ PRs from other maintainers, M5 #10332).
+  // account's orgs (600+ PRs from other maintainers, M5 #10332). An
+  // explicitly empty value stays empty — nothing counts, and the GitHub
+  // searches are skipped. Only a key that is absent takes the default.
   readonly property string authorLogin: {
-    var configured = String(setting("githubLogin", "joshuaswarren")).replace(/^\s+|\s+$/g, "")
-    return configured === "" ? "joshuaswarren" : configured
+    var value = setting("githubLogin", null)
+    if (value === null || value === undefined) return "joshuaswarren"
+    return String(value).replace(/^\s+|\s+$/g, "")
   }
   property real lastGoodMs: 0
 
@@ -369,6 +372,15 @@ Panel {
   }
 
   function startGithubFetches() {
+    if (authorLogin === "") {
+      // An explicitly empty githubLogin counts nothing: clear the results
+      // instead of running searches whose output the filter would drop.
+      prItems = []
+      issueItems = []
+      commitItems = []
+      prError = issueError = commitError = false
+      return
+    }
     if (countMergedPrs) startPrFetch()
     else prError = false
     if (countClosedIssues) startIssueFetch()
@@ -438,7 +450,7 @@ Panel {
         var name = String(text || "").replace(/^\s+|\s+$/g, "")
         if (name === "" || name.indexOf(" ") !== -1) return
         root.login = name
-        if (name !== root.authorLogin) {
+        if (name.toLowerCase() !== root.authorLogin.toLowerCase()) {
           // The searches still query the configured author — search works
           // under any account that can read the repos — but the operator
           // must see that this machine's gh identity is not whose work the

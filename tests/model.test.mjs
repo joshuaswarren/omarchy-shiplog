@@ -615,3 +615,21 @@ test("normalizeSearchCommits keeps only commits GitHub attributes to the configu
   assert.equal(items[0].sha, "a".repeat(40))
   assert.equal(items[0].title, "my commit")
 })
+
+test("author logins compare without case: a JoshuaSWarren config matches canonical joshuaswarren items", () => {
+  const raw = JSON.stringify({ total_count: 2, items: [
+    { user: { login: "joshuaswarren" }, title: "canonical", repository_url: "https://api.github.com/repos/a/b",
+      html_url: "https://github.com/a/b/pull/1", pull_request: { merged_at: "2026-08-21T09:00:00Z" } },
+    { user: { login: "not-me" }, title: "other", repository_url: "https://api.github.com/repos/a/b",
+      html_url: "https://github.com/a/b/pull/2", pull_request: { merged_at: "2026-08-21T09:05:00Z" } }] })
+  const items = M.normalizeSearchPrs(raw, "JoshuaSWarren")
+  assert.equal(items.length, 1)
+  assert.equal(items[0].title, "canonical")
+  const commits = JSON.stringify({ total_count: 1, items: [
+    { sha: "d".repeat(40), author: { login: "JoshuaSWarren" },
+      commit: { author: { date: "2026-08-21T09:00:00Z" }, message: "mixed case commit" },
+      html_url: "https://github.com/a/b/commit/d", repository: { full_name: "a/b" } }] })
+  const got = M.normalizeSearchCommits(commits, "joshuaswarren")
+  assert.equal(got.length, 1)
+  assert.equal(got[0].title, "mixed case commit")
+})
