@@ -784,6 +784,9 @@ test("local-commits.sh counts only commits GitHub's search cannot see (origin/HE
   g("-C", work, "remote", "add", "origin", join(base, "o.git"))
   g("-C", work, "fetch", "-q", "origin")
   g("-C", work, "remote", "set-head", "origin", "-a")
+  // the refs are in place; point the URL at a GitHub one so the mirror phase
+  // exercises the remote-host gate (the exclusion applies to GitHub origins only)
+  g("-C", work, "remote", "set-url", "origin", "https://github.com/josh/example.git")
   const unpushed = commit("unpushed")
   const lone = join(base, "lone")
   g("init", "-b", "main", lone)
@@ -794,13 +797,29 @@ test("local-commits.sh counts only commits GitHub's search cannot see (origin/HE
   writeFileSync(join(lone, "x.txt"), "x")
   g("-C", lone, "add", "-A")
   g("-C", lone, "commit", "-q", "-m", "lonely")
-  const out = execFileSync("bash", [join(root, "scripts", "local-commits.sh"), "0", base],
+  const out = execFileSync("bash", [join(root, "scripts", "local-commits.sh"), "--github-mirror", "0", base],
     { stdio: ["ignore", "pipe", "pipe"] }).toString()
   const shas = out.split("\n").filter(Boolean).map((l) => l.split("\t")[0])
   assert.ok(!shas.includes(pushed), "a commit reachable from origin/HEAD is GitHub-visible: excluded")
   assert.ok(shas.includes(unpushed), "an unpushed commit is the local delta: kept")
   assert.equal(shas.filter((s) => s === g("-C", lone, "rev-parse", "HEAD").toString().trim()).length, 1,
     "an origin-less repo's commit is kept")
+  // Codex P2 on #9: without the mirror flag (a local-only source) the script
+  // must keep every local commit - nothing else counts them
+  const localOnly = execFileSync("bash", [join(root, "scripts", "local-commits.sh"), "0", base],
+    { stdio: ["ignore", "pipe", "pipe"] }).toString()
+  const localShas = localOnly.split("\n").filter(Boolean).map((l) => l.split("\t")[0])
+  assert.ok(localShas.includes(pushed), "a local-only source keeps origin-tracked commits")
+  assert.ok(localShas.includes(unpushed), "a local-only source keeps unpushed commits")
+  // and a non-GitHub origin has no search to replace it: kept even with the flag.
+  // Same refs as the mirror phase - only the origin URL stops being a GitHub one.
+  g("-C", work, "remote", "set-url", "origin", "/tmp/not-github.git")
+  const flagged = execFileSync("bash", [join(root, "scripts", "local-commits.sh"), "--github-mirror", "0", base],
+    { stdio: ["ignore", "pipe", "pipe"] }).toString()
+  const flaggedShas = flagged.split("\n").filter(Boolean).map((l) => l.split("\t")[0])
+  assert.ok(flaggedShas.includes(unpushed), "a non-GitHub origin keeps the unpushed delta")
+  assert.ok(flaggedShas.includes(pushed), "a non-GitHub origin keeps origin-tracked commits too")
+  g("-C", work, "remote", "set-url", "origin", join(base, "o.git"))
 })
 
 test("pollDue: one poll per interval across panel instances", () => {

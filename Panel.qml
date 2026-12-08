@@ -445,7 +445,10 @@ Panel {
   // handed over as a single argument, so no shell ever sees it, and the only
   // variable parts are the resolved login and a generated date.
   function searchPath(endpoint, terms) {
-    return "/search/" + endpoint + "?q=" + terms.join("+") + "&per_page=100"
+    // each term is encoded whole (the "+" between terms stays a query AND):
+    // an ISO day range carries "+HH:MM", which a raw join would let GitHub
+    // decode as a space and corrupt the qualifier (Codex P1 on #9)
+    return "/search/" + endpoint + "?q=" + terms.map(encodeURIComponent).join("+") + "&per_page=100"
   }
 
   function authorTerm() {
@@ -508,7 +511,7 @@ Panel {
   }
 
   function nextPrDay() {
-    if (prQueue.length == 0) {
+    if (prQueue.length === 0) {
       prCounts = prPending
       prResponded = true
       prError = false
@@ -592,7 +595,11 @@ Panel {
       localError = false
       return
     }
-    var args = ["timeout", "60", "bash", localScript, String(Math.floor(dayStartMs / 1000))]
+    var args = ["timeout", "60", "bash", localScript]
+    // GitHub counting replaces pushed commits only when the GitHub source is on:
+    // local-only mode must keep every local commit (Codex P2 on #9)
+    if (githubEnabled && countCommits) args.push("--github-mirror")
+    args.push(String(Math.floor(dayStartMs / 1000)))
     for (var i = 0; i < localRepoDirs.length; i++) args.push(localRepoDirs[i])
     localResponded = false
     localProc.command = args
