@@ -404,9 +404,12 @@ Panel {
   function adoptShared() {
     var shared = SharedFetch.results()
     if (shared === null) return
-    prCounts = shared.prCounts || {}
-    issueCounts = shared.issueCounts || {}
-    commitCounts = shared.commitCounts || {}
+    // the count maps keep null exactly: null is the poller's honest mid-window
+    // signal (wAY on #9 — coercing it to {} here would flip totalsReady and
+    // persist a clipped items-derived today over the shared state)
+    prCounts = shared.prCounts === null ? null : (shared.prCounts || {})
+    issueCounts = shared.issueCounts === null ? null : (shared.issueCounts || {})
+    commitCounts = shared.commitCounts === null ? null : (shared.commitCounts || {})
     prItems = shared.prItems || []
     issueItems = shared.issueItems || []
     commitItems = shared.commitItems || []
