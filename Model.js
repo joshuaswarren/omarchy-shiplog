@@ -5,6 +5,12 @@
 
 var MS_PER_DAY = 86400000
 
+// One day in ms, exported for the panel's window math (QML cannot read the
+// plain var directly).
+function msPerDay() {
+  return MS_PER_DAY
+}
+
 // Single-letter weekday labels, index matching Date.getDay() (0 = Sunday).
 var WEEKDAY_LETTERS = ["S", "M", "T", "W", "T", "F", "S"]
 
@@ -308,14 +314,27 @@ function cacheNumber(value) {
 
 // Tolerant StateFile update: empty or corrupt text starts fresh, the day's
 // counts are written, and anything older than 14 days is dropped.
-function updateStateCache(stateText, key, cnts) {
+//
+// `filterTag` names the counting rules the numbers were produced under (the
+// author login plus a scope revision). Days counted under a different tag are
+// not comparable — the M5 widget once cached 600+ merged PRs counted across
+// whole orgs — so a tag change invalidates every stored day. `backfill`
+// carries the live merged counts for days the search window still covers
+// (today and yesterday), so the corrected numbers land in the same write
+// instead of the strip showing zeros for days it could have recomputed.
+function updateStateCache(stateText, key, cnts, filterTag, backfill) {
   var state = null
   if (typeof stateText === "string" && stateText !== "") {
     var parsed = safeParseState(stateText)
     if (parsed) state = parsed
   }
-  if (!state) state = { version: 1, days: {} }
-  state.version = 1
+  if (!state) state = { version: 2, days: {}, filter: "" }
+  state.version = 2
+  var tag = String(filterTag === undefined || filterTag === null ? "" : filterTag)
+  if (state.filter !== tag) {
+    state.days = {}
+    state.filter = tag
+  }
   if (typeof key === "string" && /^\d{4}-\d{2}-\d{2}$/.test(key)) {
     state.days[key] = {
       commits: cacheNumber(cnts && cnts.commits),
@@ -323,13 +342,25 @@ function updateStateCache(stateText, key, cnts) {
       issues: cacheNumber(cnts && cnts.issues),
       total: cacheNumber(cnts && cnts.total)
     }
-    var cutoff = parseDayKey(key)
-    if (cutoff) {
-      cutoff.setDate(cutoff.getDate() - 14)
-      var cutoffKey = formatDayKey(cutoff)
-      for (var day in state.days) {
-        if (Object.prototype.hasOwnProperty.call(state.days, day) && day < cutoffKey) delete state.days[day]
+  }
+  if (backfill && typeof backfill === "object") {
+    for (var day in backfill) {
+      if (Object.prototype.hasOwnProperty.call(backfill, day) && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
+        state.days[day] = {
+          commits: cacheNumber(backfill[day].commits),
+          prs: cacheNumber(backfill[day].prs),
+          issues: cacheNumber(backfill[day].issues),
+          total: cacheNumber(backfill[day].total)
+        }
       }
+    }
+  }
+  var cutoff = parseDayKey(key)
+  if (cutoff) {
+    cutoff.setDate(cutoff.getDate() - 14)
+    var cutoffKey = formatDayKey(cutoff)
+    for (var old in state.days) {
+      if (Object.prototype.hasOwnProperty.call(state.days, old) && old < cutoffKey) delete state.days[old]
     }
   }
   return state
@@ -340,10 +371,41 @@ function safeParseState(stateText) {
     var parsed = JSON.parse(stateText)
     if (parsed && typeof parsed === "object" &&
         parsed.days && typeof parsed.days === "object") {
-      return { version: 1, days: parsed.days }
+      return { version: 2, days: parsed.days, filter: typeof parsed.filter === "string" ? parsed.filter : "" }
     }
   } catch (e) {}
   return null
+}
+
+// Live merged items -> per-day counts, keyed by the same logical day the
+// week strip uses. Only days inside the search window's reach (today back a
+// couple of days) can be recomputed this way; the caller passes exactly the
+// days it wants backfilled.
+function dayCounts(items, todayKey, boundary) {
+  var out = {}
+  if (!Array.isArray(items)) return out
+  var today = parseDayKey(todayKey)
+  if (!today) return out
+  var b = parseBoundary(boundary)
+  for (var i = 0; i < items.length; i++) {
+    var ts = items[i] && typeof items[i].ts === "number" ? items[i].ts : NaN
+    if (!isFinite(ts)) continue
+    var d = new Date(ts)
+    var start = new Date(d.getFullYear(), d.getMonth(), d.getDate(), b.h, b.m, 0, 0)
+    if (start.getTime() > ts) {
+      start = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1, b.h, b.m, 0, 0)
+    }
+    var key = formatDayKey(start)
+    var back = (today - start.getTime()) / MS_PER_DAY
+    if (!(back >= 0 && back <= 2)) continue // beyond the window: the fetch cannot correct it
+    var row = out[key] || (out[key] = { commits: 0, prs: 0, issues: 0, total: 0 })
+    var type = items[i].type
+    if (type === "commit") row.commits += 1
+    else if (type === "pr") row.prs += 1
+    else if (type === "issue") row.issues += 1
+    row.total += 1
+  }
+  return out
 }
 
 // The seven logical days ending at todayKey, oldest first. Day keys step back
