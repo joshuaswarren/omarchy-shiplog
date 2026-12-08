@@ -384,6 +384,7 @@ Panel {
       return
     }
     SharedFetch.claimPoll(Date.now())
+    leaseHolder = true
 
     if (githubEnabled) {
       startGithubFetches()
@@ -396,6 +397,10 @@ Panel {
     if (localEnabled && countCommits) startLocalFetch()
     else localError = false
   }
+
+  // True while this instance holds the shared poll lease: only the poller
+  // publishes, so an adopter's markFresh never re-publishes its adopted copy.
+  property bool leaseHolder: false
 
   // Take the poller's published fetch outputs: the same assignments the
   // Process handlers would make, so every derived property (windowTotals,
@@ -416,18 +421,23 @@ Panel {
     localItems = shared.localItems || []
     prResponded = issueResponded = commitResponded = localResponded = true
     prError = issueError = commitError = localError = false
-    markFresh()
+    // paint fresh, but no re-publish: the poller owns the shared blob and the
+    // subscription below delivers its publishes to this instance already
+    lastGoodMs = Date.now()
+    stateSaveTimer.restart()
   }
 
   function markFresh() {
     lastGoodMs = Date.now()
-    // the poller shares its outputs so the sibling instances paint the same
-    // data without fetching (w7C: 4 panels quadrupled the search rate)
-    SharedFetch.publish({
-      prCounts: prCounts, issueCounts: issueCounts, commitCounts: commitCounts,
-      prItems: prItems, issueItems: issueItems, commitItems: commitItems,
-      localItems: localItems
-    })
+    // only the lease holder publishes, so an adopter's markFresh never writes
+    // its adopted copy over the poller's blob (Main P2 on #9)
+    if (leaseHolder) {
+      SharedFetch.publish({
+        prCounts: prCounts, issueCounts: issueCounts, commitCounts: commitCounts,
+        prItems: prItems, issueItems: issueItems, commitItems: commitItems,
+        localItems: localItems
+      })
+    }
     stateSaveTimer.restart()
   }
 
@@ -760,7 +770,13 @@ Panel {
     onTriggered: root.persistCounts()
   }
 
-  Component.onCompleted: scheduleRollover()
+  Component.onCompleted: {
+    scheduleRollover()
+    // boot-order siblings: subscribe so the poller's publishes reach this
+    // instance even when they land between this panel's poll ticks
+    SharedFetch.subscribe(adoptShared)
+  }
+  Component.onDestruction: SharedFetch.unsubscribe(adoptShared)
 
   // ---- Row actions ---------------------------------------------------------
 

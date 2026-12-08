@@ -813,3 +813,29 @@ test("pollDue: one poll per interval across panel instances", () => {
   assert.equal(M.pollDue("junk", 1000, interval), true, "a corrupt stamp polls")
   assert.equal(M.pollDue(1000, 1000, 0), true, "a zero interval polls (misconfig never wedges)")
 })
+
+test("shared-fetch: publish notifies subscribers once and unsubscribe stops them", () => {
+  // Main P2 on #9: panels 2..4 boot before the poller's first fetch lands, so
+  // adoption must happen on publish, not only on their own poll ticks.
+  const source = readFileSync(join(root, "shared-fetch.js"), "utf8").replace(/\.pragma library\n/, "")
+  const sandbox = {}
+  vm.runInNewContext(source + "\nthis.Shared = { claimPoll, lastPollMs, subscribe, unsubscribe, publish, results, publishLogin, login }", sandbox)
+  const S = sandbox.Shared
+  const seen = []
+  const listener = (r) => seen.push(r)
+  S.subscribe(listener)
+  S.publish({ prCounts: null, prItems: [] })
+  assert.deepEqual(seen, [{ prCounts: null, prItems: [] }], "the subscriber got the published blob")
+  assert.equal(S.results(), seen[0])
+  S.unsubscribe(listener)
+  S.publish({ prCounts: {} })
+  assert.equal(seen.length, 1, "an unsubscribed listener is not called")
+  const throwing = () => { throw new Error("bad sibling") }
+  S.subscribe(throwing)
+  S.subscribe(listener)
+  S.publish({ prCounts: {} })
+  assert.equal(seen.length, 2, "one throwing sibling never blocks the others")
+  assert.equal(S.login(), "")
+  S.publishLogin("joshuaswarren")
+  assert.equal(S.login(), "joshuaswarren")
+})
