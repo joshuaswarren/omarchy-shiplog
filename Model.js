@@ -335,14 +335,11 @@ function updateStateCache(stateText, key, cnts, filterTag, backfill) {
     state.days = {}
     state.filter = tag
   }
-  if (typeof key === "string" && /^\d{4}-\d{2}-\d{2}$/.test(key)) {
-    state.days[key] = {
-      commits: cacheNumber(cnts && cnts.commits),
-      prs: cacheNumber(cnts && cnts.prs),
-      issues: cacheNumber(cnts && cnts.issues),
-      total: cacheNumber(cnts && cnts.total)
-    }
-  }
+  // Backfill first, today's row last: the backfill's today entry is the
+  // GitHub-only total_count row, while `cnts` adds local commits on top —
+  // writing today after the backfill keeps the bar's number and the week
+  // strip's today cell the same (Kilo, PRRT_kwDOT-yik87BWymT). Yesterday has
+  // no local additions, so the totals row stands as written.
   if (backfill && typeof backfill === "object") {
     for (var day in backfill) {
       if (Object.prototype.hasOwnProperty.call(backfill, day) && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
@@ -353,6 +350,14 @@ function updateStateCache(stateText, key, cnts, filterTag, backfill) {
           total: cacheNumber(backfill[day].total)
         }
       }
+    }
+  }
+  if (typeof key === "string" && /^\d{4}-\d{2}-\d{2}$/.test(key)) {
+    state.days[key] = {
+      commits: cacheNumber(cnts && cnts.commits),
+      prs: cacheNumber(cnts && cnts.prs),
+      issues: cacheNumber(cnts && cnts.issues),
+      total: cacheNumber(cnts && cnts.total)
     }
   }
   var cutoff = parseDayKey(key)

@@ -682,6 +682,20 @@ test("updateStateCache: the backfill writes the recomputed days beside today", (
   assert.equal(state.days["2026-12-08"].total, 1)
 })
 
+test("updateStateCache: the backfill never clobbers today's locally-augmented row (bar == strip)", () => {
+  // Kilo PRRT_kwDOT-yik87BWymT: the backfill's today entry is the GitHub-only
+  // total_count row; cnts adds local commits. Today must keep the augmented
+  // row so the bar's number equals the week strip's today cell.
+  const cnts = { commits: 3, prs: 174, issues: 1, total: 178 } // 2 local commits on top of 173+1
+  const backfill = { "2026-12-08": { commits: 1, prs: 174, issues: 1, total: 176 },
+                     "2026-12-07": { commits: 0, prs: 283, issues: 0, total: 283 } }
+  const state = M.updateStateCache("{}", "2026-12-08", cnts, "author-scope-3:joshuaswarren", backfill)
+  assert.deepEqual(state.days["2026-12-08"], cnts, "today keeps the locally-augmented row")
+  assert.deepEqual(state.days["2026-12-07"], backfill["2026-12-07"], "yesterday keeps the totals row")
+  // the equality the bar and the strip both read:
+  assert.equal(state.days["2026-12-08"].total, cnts.total)
+})
+
 test("the search window spans yesterday: items before today's boundary are still delivered", () => {
   // Panel.qml:242 history — mergeItems over today's dayStart drops yesterday's
   // items, which is why the backfill merge must window against yesterday's
