@@ -18,7 +18,7 @@ const source = readFileSync(join(root, "Model.js"), "utf8")
 const ctx = vm.createContext({})
 vm.runInNewContext(
   source +
-    "\nthis.M = { dayStartMs: dayStartMs, msPerDay: msPerDay, dayKey: dayKey, dayIsoRange: dayIsoRange, dayCountsFromTotals: dayCountsFromTotals, normalizeSearchPrs: normalizeSearchPrs," +
+    "\nthis.M = { dayStartMs: dayStartMs, msPerDay: msPerDay, dayKey: dayKey, dayIsoRange: dayIsoRange, pollDue: pollDue, dayCountsFromTotals: dayCountsFromTotals, normalizeSearchPrs: normalizeSearchPrs," +
     " normalizeSearchIssues: normalizeSearchIssues, normalizeSearchCommits: normalizeSearchCommits," +
     " normalizeLocalCommits: normalizeLocalCommits," +
     " mergeItems: mergeItems, groupByRepo: groupByRepo, counts: counts," +
@@ -801,4 +801,15 @@ test("local-commits.sh counts only commits GitHub's search cannot see (origin/HE
   assert.ok(shas.includes(unpushed), "an unpushed commit is the local delta: kept")
   assert.equal(shas.filter((s) => s === g("-C", lone, "rev-parse", "HEAD").toString().trim()).length, 1,
     "an origin-less repo's commit is kept")
+})
+
+test("pollDue: one poll per interval across panel instances", () => {
+  // w7C on the M5 Max: 4 Quickshell Panel roots each polled, 4x the searches.
+  // The lease decision is pure so every instance agrees on who polls.
+  const interval = 5 * 60000
+  assert.equal(M.pollDue(0, 1000, interval), true, "never polled: poll")
+  assert.equal(M.pollDue(1000, 1000 + interval - 1, interval), false, "inside the interval: adopt")
+  assert.equal(M.pollDue(1000, 1000 + interval, interval), true, "interval reached: poll")
+  assert.equal(M.pollDue("junk", 1000, interval), true, "a corrupt stamp polls")
+  assert.equal(M.pollDue(1000, 1000, 0), true, "a zero interval polls (misconfig never wedges)")
 })

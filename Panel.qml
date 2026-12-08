@@ -4,6 +4,7 @@ import Quickshell.Io
 import qs.Commons
 import qs.Ui
 import "Model.js" as Model
+import "shared-fetch.js" as SharedFetch
 
 // The day log. This file owns every subprocess and all mutable state; Model.js
 // owns every parse and every derivation. Nothing here builds a shell command:
@@ -373,6 +374,17 @@ Panel {
   function refresh() {
     advanceDay()
 
+    // One Panel root exists per monitor/workspace, so one process runs several
+    // of this component. The first refresh each interval claims the shared
+    // lease and does the real fetching; the others adopt its published
+    // results, or (first start, nothing published yet) just skip and paint
+    // from the persisted state until the next tick.
+    if (!Model.pollDue(SharedFetch.lastPollMs(), Date.now(), pollMinutes * 60000)) {
+      adoptShared()
+      return
+    }
+    SharedFetch.claimPoll(Date.now())
+
     if (githubEnabled) {
       startGithubFetches()
     } else {
@@ -385,8 +397,34 @@ Panel {
     else localError = false
   }
 
+  // Take the poller's published fetch outputs: the same assignments the
+  // Process handlers would make, so every derived property (windowTotals,
+  // todayCounts, stateObject, weekCells) recomputes identically without a
+  // second burst of gh api searches.
+  function adoptShared() {
+    var shared = SharedFetch.results()
+    if (shared === null) return
+    prCounts = shared.prCounts || {}
+    issueCounts = shared.issueCounts || {}
+    commitCounts = shared.commitCounts || {}
+    prItems = shared.prItems || []
+    issueItems = shared.issueItems || []
+    commitItems = shared.commitItems || []
+    localItems = shared.localItems || []
+    prResponded = issueResponded = commitResponded = localResponded = true
+    prError = issueError = commitError = localError = false
+    markFresh()
+  }
+
   function markFresh() {
     lastGoodMs = Date.now()
+    // the poller shares its outputs so the sibling instances paint the same
+    // data without fetching (w7C: 4 panels quadrupled the search rate)
+    SharedFetch.publish({
+      prCounts: prCounts, issueCounts: issueCounts, commitCounts: commitCounts,
+      prItems: prItems, issueItems: issueItems, commitItems: commitItems,
+      localItems: localItems
+    })
     stateSaveTimer.restart()
   }
 
@@ -405,6 +443,10 @@ Panel {
   // user` has answered. That fetch restarts the burst once it lands.
   function haveLogin() {
     if (login !== "") return true
+    // a sibling instance already resolved the gh identity - adopt it instead
+    // of a second `gh api user` per panel
+    var shared = SharedFetch.login()
+    if (shared !== "") { login = shared; return true }
     if (!loginProc.running) loginProc.running = true
     return false
   }
@@ -553,6 +595,7 @@ Panel {
         var name = String(text || "").replace(/^\s+|\s+$/g, "")
         if (name === "" || name.indexOf(" ") !== -1) return
         root.login = name
+        SharedFetch.publishLogin(name)
         if (name.toLowerCase() !== root.authorLogin.toLowerCase()) {
           // The searches still query the configured author — search works
           // under any account that can read the repos — but the operator
