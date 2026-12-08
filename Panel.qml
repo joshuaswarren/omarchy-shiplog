@@ -150,6 +150,15 @@ Panel {
   property bool issueResponded: false
   property bool commitResponded: false
   property bool localResponded: false
+  property string prDay: ""
+  property var prQueue: []
+  property var prCounts: ({})
+  property string issueDay: ""
+  property var issueQueue: []
+  property var issueCounts: ({})
+  property string commitDay: ""
+  property var commitQueue: []
+  property var commitCounts: ({})
 
   property string login: ""
   // Whose work the widget counts. The author: qualifier and the per-item
@@ -184,7 +193,20 @@ Panel {
   // ---- Derived view state. Model.js does the dedup, the day filter, the
   //      ordering and the grouping.
   readonly property var items: Model.mergeItems(activeLists(), dayStartMs) || []
-  readonly property var todayCounts: Model.counts(items) || ({ commits: 0, prs: 0, issues: 0, total: 0 })
+  // The bar's today numbers are the exact search totals (total_count), not the
+  // clipped item list: a 174-PR day must read 174. Local commits join from the
+  // item list, which never truncates.
+  readonly property var windowTotals: Model.dayCountsFromTotals(prCounts, issueCounts, commitCounts,
+                                                                Model.dayKey(dayStartMs, dayBoundary), dayBoundary)
+  readonly property var todayCounts: {
+    var key = Model.dayKey(dayStartMs, dayBoundary)
+    var totals = windowTotals[key]
+    if (!totals) return Model.counts(items) || ({ commits: 0, prs: 0, issues: 0, total: 0 })
+    var local = localEnabled && countCommits ? (Model.counts(localItems) || { commits: 0 }) : { commits: 0 }
+    return { commits: (totals.commits || 0) + (local.commits || 0), prs: totals.prs || 0,
+             issues: totals.issues || 0,
+             total: (totals.total || 0) + (local.commits || 0) }
+  }
   readonly property int totalCount: Number(todayCounts.total) || 0
   readonly property string label: totalCount > 0 ? String(totalCount) : ""
   readonly property var groups: Model.groupByRepo(items) || []
@@ -235,17 +257,12 @@ Panel {
   property string stateText: ""
   // The counting rules the cached numbers were produced under: the author-scope
   // revision plus the login. A change here (an upgrade, or a different githubLogin)
-  // invalidates the stored days in the same read, and the live merge refills the
-  // days the search window still covers — the M5 fix for a cached 600+ that never
-  // corrected itself (#10332, #10408). The backfill merges the raw lists against
-  // yesterday's boundary, not the clipped `items`: the search window reaches back
-  // a full day before today's start, and mergeItems over dayStartMs would drop
-  // every item the backfill exists to correct.
-  readonly property string cacheTag: "author-scope-2:" + authorLogin
-  readonly property var backfillItems: Model.mergeItems(activeLists(),
-                                                        Model.dayStartMs(Date.now(), dayBoundary) - Model.msPerDay())
+  // invalidates the stored days in the same read, and the exact per-day totals
+  // backfill today and yesterday in the same write — the M5 fix for a cached 600+
+  // that never corrected itself (#10332, #10408), now exact past 100 items/day.
+  readonly property string cacheTag: "author-scope-3:" + authorLogin
   readonly property var stateObject: Model.updateStateCache(stateText, todayKey, todayCounts,
-                                                            cacheTag, Model.dayCounts(backfillItems, todayKey, dayBoundary))
+                                                            cacheTag, windowTotals)
   readonly property var weekCells: Model.weekStrip(stateObject, todayKey, dayBoundary) || []
 
   readonly property string updatedLabel: lastGoodMs > 0
@@ -308,13 +325,6 @@ Panel {
   onOpenedChanged: if (opened) selectedIndex = -1
 
   // ---- Fetching ------------------------------------------------------------
-
-  // The search window only has to cover the logical day; Model.mergeItems does
-  // the exact local-day filtering. One day of slack absorbs every timezone.
-  function searchSinceDate() {
-    var start = isFinite(dayStartMs) ? dayStartMs : Date.now()
-    return new Date(start - 86400000).toISOString().slice(0, 10)
-  }
 
   // Any window move goes through advanceDay so the finished day is always
   // persisted under its own key first. This closes the wake-from-sleep race
@@ -401,29 +411,82 @@ Panel {
     else commitError = false
   }
 
+  // The two days the search window covers. Each source runs one closed-dated
+  // range query per day and counts the response's total_count: items[] truncates
+  // at 100 (Joshua shipped 174 PRs on Dec 8 and 283 on Dec 7 — page 1 clipped
+  // both) but total_count is exact, so per-day counts stay right without
+  // pagination or extra rate cost beyond one query per day.
+  function windowDays() {
+    var today = Model.dayKey(dayStartMs, dayBoundary)
+    var start = Model.parseDayKey(today)
+    if (!start) return []
+    start.setDate(start.getDate() - 1)
+    return [today, Model.formatDayKey(start)]
+  }
+
   function startPrFetch() {
     if (prProc.running || !haveLogin()) return
+    prQueue = windowDays()
+    prCounts = {}
     prResponded = false
+    nextPrDay()
+  }
+
+  function nextPrDay() {
+    if (prQueue.length === 0) {
+      prResponded = true
+      prError = false
+      markFresh()
+      return
+    }
+    prDay = prQueue.shift()
     prProc.command = ["timeout", "30", "gh", "api", searchPath("issues",
-      [authorTerm(), "is:pr", "is:merged", "merged:%3E%3D" + searchSinceDate()])]
+      [authorTerm(), "is:pr", "is:merged", "merged:" + prDay + ".." + prDay])]
     prProc.running = true
   }
 
   function startIssueFetch() {
     if (issueProc.running || !haveLogin()) return
+    issueQueue = windowDays()
+    issueCounts = {}
     issueResponded = false
+    nextIssueDay()
+  }
+
+  function nextIssueDay() {
+    if (issueQueue.length === 0) {
+      issueResponded = true
+      issueError = false
+      markFresh()
+      return
+    }
+    issueDay = issueQueue.shift()
     issueProc.command = ["timeout", "30", "gh", "api", searchPath("issues",
-      [authorTerm(), "is:issue", "is:closed", "closed:%3E%3D" + searchSinceDate()])]
+      [authorTerm(), "is:issue", "is:closed", "closed:" + issueDay + ".." + issueDay])]
     issueProc.running = true
   }
 
   // Commit search indexes default branches only; any-branch and non-GitHub
-  // work reaches the panel through the local scan.
+  // work reaches the panel through the local scan. The date field for a range
+  // is author-date.
   function startCommitFetch() {
     if (commitProc.running || !haveLogin()) return
+    commitQueue = windowDays()
+    commitCounts = {}
     commitResponded = false
+    nextCommitDay()
+  }
+
+  function nextCommitDay() {
+    if (commitQueue.length === 0) {
+      commitResponded = true
+      commitError = false
+      markFresh()
+      return
+    }
+    commitDay = commitQueue.shift()
     commitProc.command = ["timeout", "30", "gh", "api", searchPath("commits",
-      [authorTerm(), "author-date:%3E%3D" + searchSinceDate()])]
+      [authorTerm(), "author-date:" + commitDay + ".." + commitDay])]
     commitProc.running = true
   }
 
@@ -487,10 +550,13 @@ Panel {
       waitForEnd: true
       onStreamFinished: {
         if (!root.searchOk(text)) return
-        root.prItems = Model.normalizeSearchPrs(text, root.authorLogin)
-        root.prResponded = true
-        root.prError = false
-        root.markFresh()
+        var parsed = JSON.parse(String(text))
+        root.prCounts[root.prDay] = Number(parsed.total_count) || 0
+        // The detail view shows the newest page of today's items; per-day
+        // counts above 100 come from total_count, never from items.length.
+        if (root.prDay === Model.dayKey(root.dayStartMs, root.dayBoundary))
+          root.prItems = Model.normalizeSearchPrs(text, root.authorLogin)
+        root.nextPrDay()
       }
     }
     onExited: if (!root.prResponded) root.prError = true
@@ -502,10 +568,11 @@ Panel {
       waitForEnd: true
       onStreamFinished: {
         if (!root.searchOk(text)) return
-        root.issueItems = Model.normalizeSearchIssues(text, root.authorLogin)
-        root.issueResponded = true
-        root.issueError = false
-        root.markFresh()
+        var parsed = JSON.parse(String(text))
+        root.issueCounts[root.issueDay] = Number(parsed.total_count) || 0
+        if (root.issueDay === Model.dayKey(root.dayStartMs, root.dayBoundary))
+          root.issueItems = Model.normalizeSearchIssues(text, root.authorLogin)
+        root.nextIssueDay()
       }
     }
     onExited: if (!root.issueResponded) root.issueError = true
@@ -517,10 +584,11 @@ Panel {
       waitForEnd: true
       onStreamFinished: {
         if (!root.searchOk(text)) return
-        root.commitItems = Model.normalizeSearchCommits(text, root.authorLogin)
-        root.commitResponded = true
-        root.commitError = false
-        root.markFresh()
+        var parsed = JSON.parse(String(text))
+        root.commitCounts[root.commitDay] = Number(parsed.total_count) || 0
+        if (root.commitDay === Model.dayKey(root.dayStartMs, root.dayBoundary))
+          root.commitItems = Model.normalizeSearchCommits(text, root.authorLogin)
+        root.nextCommitDay()
       }
     }
     onExited: if (!root.commitResponded) root.commitError = true

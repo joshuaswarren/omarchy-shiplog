@@ -16,11 +16,11 @@ const source = readFileSync(join(root, "Model.js"), "utf8")
 const ctx = vm.createContext({})
 vm.runInNewContext(
   source +
-    "\nthis.M = { dayStartMs: dayStartMs, msPerDay: msPerDay, dayKey: dayKey, normalizeSearchPrs: normalizeSearchPrs," +
+    "\nthis.M = { dayStartMs: dayStartMs, msPerDay: msPerDay, dayKey: dayKey, dayCountsFromTotals: dayCountsFromTotals, normalizeSearchPrs: normalizeSearchPrs," +
     " normalizeSearchIssues: normalizeSearchIssues, normalizeSearchCommits: normalizeSearchCommits," +
     " normalizeLocalCommits: normalizeLocalCommits," +
     " mergeItems: mergeItems, groupByRepo: groupByRepo, counts: counts," +
-    " updateStateCache: updateStateCache, dayCounts: dayCounts, weekStrip: weekStrip, markdownRecap: markdownRecap," +
+    " updateStateCache: updateStateCache, weekStrip: weekStrip, markdownRecap: markdownRecap," +
     " recapFilePath: recapFilePath }",
   ctx
 )
@@ -682,35 +682,43 @@ test("updateStateCache: the backfill writes the recomputed days beside today", (
   assert.equal(state.days["2026-12-08"].total, 1)
 })
 
-test("the backfill merge spans yesterday: items before today's boundary survive the window clip", () => {
-  // Panel.qml:242 regression — mergeItems over today's dayStart dropped every
-  // item the backfill exists to correct, so yesterday refilled as zero.
+test("the search window spans yesterday: items before today's boundary are still delivered", () => {
+  // Panel.qml:242 history — mergeItems over today's dayStart drops yesterday's
+  // items, which is why the backfill merge must window against yesterday's
+  // boundary. The totals model made item bucketing obsolete, but the window
+  // fact this test pins still holds.
   const todayStart = M.dayStartMs(Date.parse(new Date(2026, 11, 8, 1, 0, 0).toISOString()), "00:00")
   const yesterdayItem = { type: "pr", ts: Date.parse(new Date(2026, 11, 7, 23, 30, 0).toISOString()), url: "https://github.com/a/b/pull/1" }
   const todayItem = { type: "pr", ts: Date.parse(new Date(2026, 11, 8, 2, 0, 0).toISOString()), url: "https://github.com/a/b/pull/2" }
   const clipped = M.mergeItems([[yesterdayItem, todayItem]], todayStart)
   assert.deepEqual(clipped, [todayItem])
   const full = M.mergeItems([[yesterdayItem, todayItem]], todayStart - M.msPerDay())
-  const counts = M.dayCounts(full, keyFor(new Date(2026, 11, 8)), "00:00")
-  assert.equal(counts["2026-12-07"].prs, 1, "yesterday's item reaches the backfill")
-  assert.equal(counts["2026-12-08"].prs, 1)
+  assert.equal(full.length, 2)
+  assert.deepEqual(full.map(i => i.url), [todayItem.url, yesterdayItem.url])
 })
 
-test("dayCounts buckets live items by logical day and refuses days beyond the fetch window", () => {
-  const mk = (y, m, d, hh) => ({ type: "x", ts: new Date(y, m - 1, d, hh, 0, 0).getTime() })
-  const items = [
-    { type: "pr", ts: new Date(2026, 11, 8, 2, 0, 0).getTime() },
-    { type: "commit", ts: new Date(2026, 11, 8, 20, 0, 0).getTime() },
-    { type: "pr", ts: new Date(2026, 11, 7, 23, 30, 0).getTime() },
-    { type: "issue", ts: new Date(2026, 11, 5, 12, 0, 0).getTime() }, // three days back: outside the window
-    { type: "pr", ts: NaN },
-  ]
-  const counts = M.dayCounts(items, keyFor(new Date(2026, 11, 8)), "00:00")
-  assert.ok(counts["2026-12-08"], "today present")
-  assert.ok(counts["2026-12-07"], "yesterday present")
-  assert.equal(counts["2026-12-05"], undefined)
-  assert.equal(counts["2026-12-08"].total, 2)
-  assert.equal(counts["2026-12-08"].commits, 1)
-  assert.equal(counts["2026-12-08"].prs, 1)
-  assert.equal(counts["2026-12-07"].prs, 1)
+test("dayCountsFromTotals: exact counts past 100 items per day, multi-day", () => {
+  // #10408 page-2 regression: items[] truncates at 100, total_count does not.
+  // Dec 7 = 283 PRs, Dec 8 = 174 PRs so far — the numbers Joshua actually saw.
+  const counts = M.dayCountsFromTotals(
+    { "2026-12-07": 283, "2026-12-08": 174 },
+    { "2026-12-08": 2 },
+    {},
+    keyFor(new Date(2026, 11, 8)), "00:00")
+  assert.deepEqual(counts["2026-12-07"], { commits: 0, prs: 283, issues: 0, total: 283 })
+  assert.deepEqual(counts["2026-12-08"], { commits: 0, prs: 174, issues: 2, total: 176 })
 })
+
+test("dayCountsFromTotals: refuses days outside the fetch window and negative counts", () => {
+  const counts = M.dayCountsFromTotals(
+    { "2026-12-07": 283, "2026-12-05": 50, "2026-12-08": -5 },
+    { "2026-12-09": 3, "2026-12-07": 2 },
+    null,
+    keyFor(new Date(2026, 11, 8)), "00:00")
+  assert.equal(Object.keys(counts).sort().join(","), "2026-12-07", "a day with only a negative count is absent")
+  assert.deepEqual(counts["2026-12-07"], { commits: 0, prs: 283, issues: 2, total: 285 })
+  assert.equal(counts["2026-12-05"], undefined, "two days back is outside the window")
+  assert.equal(counts["2026-12-09"], undefined, "tomorrow is outside the window")
+})
+
+

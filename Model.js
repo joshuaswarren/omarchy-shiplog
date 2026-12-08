@@ -377,33 +377,31 @@ function safeParseState(stateText) {
   return null
 }
 
-// Live merged items -> per-day counts, keyed by the same logical day the
-// week strip uses. Only days inside the search window's reach (today back a
-// couple of days) can be recomputed this way; the caller passes exactly the
-// days it wants backfilled.
-function dayCounts(items, todayKey, boundary) {
-  var out = {}
-  if (!Array.isArray(items)) return out
+// Per-day exact counts from the search APIs' total_count (author-scope-3):
+// one closed-dated range query per source per day, so a day with more than
+// 100 items still counts exactly — items[] truncates at 100, total_count
+// does not. Maps are {dayKey: count}; days absent from every map are left
+// out, and only todayKey and the day before it may appear (the fetch window).
+function dayCountsFromTotals(prs, issues, commits, todayKey, boundary) {
   var today = parseDayKey(todayKey)
-  if (!today) return out
+  if (!today) return {}
   var b = parseBoundary(boundary)
-  for (var i = 0; i < items.length; i++) {
-    var ts = items[i] && typeof items[i].ts === "number" ? items[i].ts : NaN
-    if (!isFinite(ts)) continue
-    var d = new Date(ts)
-    var start = new Date(d.getFullYear(), d.getMonth(), d.getDate(), b.h, b.m, 0, 0)
-    if (start.getTime() > ts) {
-      start = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1, b.h, b.m, 0, 0)
+  var yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1, b.h, b.m, 0, 0)
+  var out = {}
+  var sources = [prs, issues, commits]
+  var fields = ["prs", "issues", "commits"]
+  for (var s = 0; s < sources.length; s++) {
+    var map = sources[s]
+    if (!map || typeof map !== "object") continue
+    for (var key in map) {
+      if (!Object.prototype.hasOwnProperty.call(map, key)) continue
+      if (key !== todayKey && key !== formatDayKey(yesterday)) continue
+      var n = Number(map[key])
+      if (!isFinite(n) || n < 0) continue
+      var row = out[key] || (out[key] = { commits: 0, prs: 0, issues: 0, total: 0 })
+      row[fields[s]] = n
+      row.total += n
     }
-    var key = formatDayKey(start)
-    var back = (today - start.getTime()) / MS_PER_DAY
-    if (!(back >= 0 && back <= 2)) continue // beyond the window: the fetch cannot correct it
-    var row = out[key] || (out[key] = { commits: 0, prs: 0, issues: 0, total: 0 })
-    var type = items[i].type
-    if (type === "commit") row.commits += 1
-    else if (type === "pr") row.prs += 1
-    else if (type === "issue") row.issues += 1
-    row.total += 1
   }
   return out
 }
