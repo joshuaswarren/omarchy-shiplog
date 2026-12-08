@@ -32,6 +32,37 @@ function formatDayKey(date) {
   return date.getFullYear() + "-" + pad2(date.getMonth() + 1) + "-" + pad2(date.getDate())
 }
 
+// Local ISO stamp with numeric offset ("2026-12-08T00:00:00-06:00") — the form
+// GitHub search accepts in qualified ranges.
+function isoStamp(ms) {
+  var d = new Date(Number(ms))
+  if (isNaN(d.getTime())) return ""
+  var off = -d.getTimezoneOffset()
+  var sign = off < 0 ? "-" : "+"
+  var abs = Math.abs(off)
+  return formatDayKey(d) + "T" + pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds()) + sign + pad2(Math.floor(abs / 60)) + ":" + pad2(abs % 60)
+}
+
+// The boundary time one calendar day after startMs, DST-safe (a 23/25 h day
+// ends at the next day's boundary wall clock, not blindly +86400000).
+function dayEndMs(startMs, boundary) {
+  var d = new Date(Number(startMs))
+  if (isNaN(d.getTime())) return NaN
+  var b = parseBoundary(boundary)
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, b.h, b.m, 0, 0).getTime()
+}
+
+// Qualified range for the search APIs: the local logical day [startMs,
+// dayEndMs) expressed in local-offset ISO stamps, so a UTC-indexed
+// `merged:`/`closed:`/`author-date:` query attributes items to the same
+// logical day the panel buckets by (wAY finding on #7: unqualified D..D
+// ranges are UTC days and skew every non-UTC cell).
+function dayIsoRange(startMs, boundary) {
+  var end = dayEndMs(startMs, boundary)
+  var s = isoStamp(startMs)
+  return s && isFinite(end) ? s + ".." + isoStamp(end) : ""
+}
+
 // Local calendar date of a "YYYY-MM-DD" string, or null when malformed.
 function parseDayKey(key) {
   var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(key === undefined || key === null ? "" : key))
@@ -335,14 +366,11 @@ function updateStateCache(stateText, key, cnts, filterTag, backfill) {
     state.days = {}
     state.filter = tag
   }
-  if (typeof key === "string" && /^\d{4}-\d{2}-\d{2}$/.test(key)) {
-    state.days[key] = {
-      commits: cacheNumber(cnts && cnts.commits),
-      prs: cacheNumber(cnts && cnts.prs),
-      issues: cacheNumber(cnts && cnts.issues),
-      total: cacheNumber(cnts && cnts.total)
-    }
-  }
+  // Backfill first, today's row last: the backfill's today entry is the
+  // GitHub-only total_count row, while `cnts` adds local commits on top —
+  // writing today after the backfill keeps the bar's number and the week
+  // strip's today cell the same (Kilo, PRRT_kwDOT-yik87BWymT). Yesterday has
+  // no local additions, so the totals row stands as written.
   if (backfill && typeof backfill === "object") {
     for (var day in backfill) {
       if (Object.prototype.hasOwnProperty.call(backfill, day) && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
@@ -353,6 +381,14 @@ function updateStateCache(stateText, key, cnts, filterTag, backfill) {
           total: cacheNumber(backfill[day].total)
         }
       }
+    }
+  }
+  if (typeof key === "string" && /^\d{4}-\d{2}-\d{2}$/.test(key)) {
+    state.days[key] = {
+      commits: cacheNumber(cnts && cnts.commits),
+      prs: cacheNumber(cnts && cnts.prs),
+      issues: cacheNumber(cnts && cnts.issues),
+      total: cacheNumber(cnts && cnts.total)
     }
   }
   var cutoff = parseDayKey(key)
@@ -377,33 +413,31 @@ function safeParseState(stateText) {
   return null
 }
 
-// Live merged items -> per-day counts, keyed by the same logical day the
-// week strip uses. Only days inside the search window's reach (today back a
-// couple of days) can be recomputed this way; the caller passes exactly the
-// days it wants backfilled.
-function dayCounts(items, todayKey, boundary) {
-  var out = {}
-  if (!Array.isArray(items)) return out
+// Per-day exact counts from the search APIs' total_count (author-scope-3):
+// one closed-dated range query per source per day, so a day with more than
+// 100 items still counts exactly — items[] truncates at 100, total_count
+// does not. Maps are {dayKey: count}; days absent from every map are left
+// out, and only todayKey and the day before it may appear (the fetch window).
+function dayCountsFromTotals(prs, issues, commits, todayKey, boundary) {
   var today = parseDayKey(todayKey)
-  if (!today) return out
+  if (!today) return {}
   var b = parseBoundary(boundary)
-  for (var i = 0; i < items.length; i++) {
-    var ts = items[i] && typeof items[i].ts === "number" ? items[i].ts : NaN
-    if (!isFinite(ts)) continue
-    var d = new Date(ts)
-    var start = new Date(d.getFullYear(), d.getMonth(), d.getDate(), b.h, b.m, 0, 0)
-    if (start.getTime() > ts) {
-      start = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1, b.h, b.m, 0, 0)
+  var yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1, b.h, b.m, 0, 0)
+  var out = {}
+  var sources = [prs, issues, commits]
+  var fields = ["prs", "issues", "commits"]
+  for (var s = 0; s < sources.length; s++) {
+    var map = sources[s]
+    if (!map || typeof map !== "object") continue
+    for (var key in map) {
+      if (!Object.prototype.hasOwnProperty.call(map, key)) continue
+      if (key !== todayKey && key !== formatDayKey(yesterday)) continue
+      var n = Number(map[key])
+      if (!isFinite(n) || n < 0) continue
+      var row = out[key] || (out[key] = { commits: 0, prs: 0, issues: 0, total: 0 })
+      row[fields[s]] = n
+      row.total += n
     }
-    var key = formatDayKey(start)
-    var back = (today - start.getTime()) / MS_PER_DAY
-    if (!(back >= 0 && back <= 2)) continue // beyond the window: the fetch cannot correct it
-    var row = out[key] || (out[key] = { commits: 0, prs: 0, issues: 0, total: 0 })
-    var type = items[i].type
-    if (type === "commit") row.commits += 1
-    else if (type === "pr") row.prs += 1
-    else if (type === "issue") row.issues += 1
-    row.total += 1
   }
   return out
 }
