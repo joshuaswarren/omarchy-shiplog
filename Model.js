@@ -28,6 +28,15 @@ function parseBoundary(boundary) {
   return { h: h, m: min }
 }
 
+function pollDue(lastPollMs, nowMs, intervalMs) {
+  var last = Number(lastPollMs)
+  if (!isFinite(last) || last <= 0) return true
+  var now = Number(nowMs)
+  var interval = Number(intervalMs)
+  if (!isFinite(now) || !isFinite(interval) || interval <= 0) return true
+  return now - last >= interval
+}
+
 function formatDayKey(date) {
   return date.getFullYear() + "-" + pad2(date.getMonth() + 1) + "-" + pad2(date.getDate())
 }

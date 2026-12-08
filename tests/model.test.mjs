@@ -18,7 +18,7 @@ const source = readFileSync(join(root, "Model.js"), "utf8")
 const ctx = vm.createContext({})
 vm.runInNewContext(
   source +
-    "\nthis.M = { dayStartMs: dayStartMs, msPerDay: msPerDay, dayKey: dayKey, dayIsoRange: dayIsoRange, dayCountsFromTotals: dayCountsFromTotals, normalizeSearchPrs: normalizeSearchPrs," +
+    "\nthis.M = { dayStartMs: dayStartMs, msPerDay: msPerDay, dayKey: dayKey, dayIsoRange: dayIsoRange, pollDue: pollDue, dayCountsFromTotals: dayCountsFromTotals, normalizeSearchPrs: normalizeSearchPrs," +
     " normalizeSearchIssues: normalizeSearchIssues, normalizeSearchCommits: normalizeSearchCommits," +
     " normalizeLocalCommits: normalizeLocalCommits," +
     " mergeItems: mergeItems, groupByRepo: groupByRepo, counts: counts," +
@@ -784,6 +784,9 @@ test("local-commits.sh counts only commits GitHub's search cannot see (origin/HE
   g("-C", work, "remote", "add", "origin", join(base, "o.git"))
   g("-C", work, "fetch", "-q", "origin")
   g("-C", work, "remote", "set-head", "origin", "-a")
+  // the refs are in place; point the URL at a GitHub one so the mirror phase
+  // exercises the remote-host gate (the exclusion applies to GitHub origins only)
+  g("-C", work, "remote", "set-url", "origin", "https://github.com/josh/example.git")
   const unpushed = commit("unpushed")
   const lone = join(base, "lone")
   g("init", "-b", "main", lone)
@@ -794,11 +797,64 @@ test("local-commits.sh counts only commits GitHub's search cannot see (origin/HE
   writeFileSync(join(lone, "x.txt"), "x")
   g("-C", lone, "add", "-A")
   g("-C", lone, "commit", "-q", "-m", "lonely")
-  const out = execFileSync("bash", [join(root, "scripts", "local-commits.sh"), "0", base],
+  const out = execFileSync("bash", [join(root, "scripts", "local-commits.sh"), "--github-mirror", "0", base],
     { stdio: ["ignore", "pipe", "pipe"] }).toString()
   const shas = out.split("\n").filter(Boolean).map((l) => l.split("\t")[0])
   assert.ok(!shas.includes(pushed), "a commit reachable from origin/HEAD is GitHub-visible: excluded")
   assert.ok(shas.includes(unpushed), "an unpushed commit is the local delta: kept")
   assert.equal(shas.filter((s) => s === g("-C", lone, "rev-parse", "HEAD").toString().trim()).length, 1,
     "an origin-less repo's commit is kept")
+  // Codex P2 on #9: without the mirror flag (a local-only source) the script
+  // must keep every local commit - nothing else counts them
+  const localOnly = execFileSync("bash", [join(root, "scripts", "local-commits.sh"), "0", base],
+    { stdio: ["ignore", "pipe", "pipe"] }).toString()
+  const localShas = localOnly.split("\n").filter(Boolean).map((l) => l.split("\t")[0])
+  assert.ok(localShas.includes(pushed), "a local-only source keeps origin-tracked commits")
+  assert.ok(localShas.includes(unpushed), "a local-only source keeps unpushed commits")
+  // and a non-GitHub origin has no search to replace it: kept even with the flag.
+  // Same refs as the mirror phase - only the origin URL stops being a GitHub one.
+  g("-C", work, "remote", "set-url", "origin", "/tmp/not-github.git")
+  const flagged = execFileSync("bash", [join(root, "scripts", "local-commits.sh"), "--github-mirror", "0", base],
+    { stdio: ["ignore", "pipe", "pipe"] }).toString()
+  const flaggedShas = flagged.split("\n").filter(Boolean).map((l) => l.split("\t")[0])
+  assert.ok(flaggedShas.includes(unpushed), "a non-GitHub origin keeps the unpushed delta")
+  assert.ok(flaggedShas.includes(pushed), "a non-GitHub origin keeps origin-tracked commits too")
+  g("-C", work, "remote", "set-url", "origin", join(base, "o.git"))
+})
+
+test("pollDue: one poll per interval across panel instances", () => {
+  // w7C on the M5 Max: 4 Quickshell Panel roots each polled, 4x the searches.
+  // The lease decision is pure so every instance agrees on who polls.
+  const interval = 5 * 60000
+  assert.equal(M.pollDue(0, 1000, interval), true, "never polled: poll")
+  assert.equal(M.pollDue(1000, 1000 + interval - 1, interval), false, "inside the interval: adopt")
+  assert.equal(M.pollDue(1000, 1000 + interval, interval), true, "interval reached: poll")
+  assert.equal(M.pollDue("junk", 1000, interval), true, "a corrupt stamp polls")
+  assert.equal(M.pollDue(1000, 1000, 0), true, "a zero interval polls (misconfig never wedges)")
+})
+
+test("shared-fetch: publish notifies subscribers once and unsubscribe stops them", () => {
+  // Main P2 on #9: panels 2..4 boot before the poller's first fetch lands, so
+  // adoption must happen on publish, not only on their own poll ticks.
+  const source = readFileSync(join(root, "shared-fetch.js"), "utf8").replace(/\.pragma library\n/, "")
+  const sandbox = {}
+  vm.runInNewContext(source + "\nthis.Shared = { claimPoll, lastPollMs, subscribe, unsubscribe, publish, results, publishLogin, login }", sandbox)
+  const S = sandbox.Shared
+  const seen = []
+  const listener = (r) => seen.push(r)
+  S.subscribe(listener)
+  S.publish({ prCounts: null, prItems: [] })
+  assert.deepEqual(seen, [{ prCounts: null, prItems: [] }], "the subscriber got the published blob")
+  assert.equal(S.results(), seen[0])
+  S.unsubscribe(listener)
+  S.publish({ prCounts: {} })
+  assert.equal(seen.length, 1, "an unsubscribed listener is not called")
+  const throwing = () => { throw new Error("bad sibling") }
+  S.subscribe(throwing)
+  S.subscribe(listener)
+  S.publish({ prCounts: {} })
+  assert.equal(seen.length, 2, "one throwing sibling never blocks the others")
+  assert.equal(S.login(), "")
+  S.publishLogin("joshuaswarren")
+  assert.equal(S.login(), "joshuaswarren")
 })

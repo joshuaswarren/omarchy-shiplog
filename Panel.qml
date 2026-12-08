@@ -4,6 +4,7 @@ import Quickshell.Io
 import qs.Commons
 import qs.Ui
 import "Model.js" as Model
+import "shared-fetch.js" as SharedFetch
 
 // The day log. This file owns every subprocess and all mutable state; Model.js
 // owns every parse and every derivation. Nothing here builds a shell command:
@@ -373,6 +374,18 @@ Panel {
   function refresh() {
     advanceDay()
 
+    // One Panel root exists per monitor/workspace, so one process runs several
+    // of this component. The first refresh each interval claims the shared
+    // lease and does the real fetching; the others adopt its published
+    // results, or (first start, nothing published yet) just skip and paint
+    // from the persisted state until the next tick.
+    if (!Model.pollDue(SharedFetch.lastPollMs(), Date.now(), pollMinutes * 60000)) {
+      adoptShared()
+      return
+    }
+    SharedFetch.claimPoll(Date.now())
+    leaseHolder = true
+
     if (githubEnabled) {
       startGithubFetches()
     } else {
@@ -385,8 +398,46 @@ Panel {
     else localError = false
   }
 
+  // True while this instance holds the shared poll lease: only the poller
+  // publishes, so an adopter's markFresh never re-publishes its adopted copy.
+  property bool leaseHolder: false
+
+  // Take the poller's published fetch outputs: the same assignments the
+  // Process handlers would make, so every derived property (windowTotals,
+  // todayCounts, stateObject, weekCells) recomputes identically without a
+  // second burst of gh api searches.
+  function adoptShared() {
+    var shared = SharedFetch.results()
+    if (shared === null) return
+    // the count maps keep null exactly: null is the poller's honest mid-window
+    // signal (wAY on #9 — coercing it to {} here would flip totalsReady and
+    // persist a clipped items-derived today over the shared state)
+    prCounts = shared.prCounts === null ? null : (shared.prCounts || {})
+    issueCounts = shared.issueCounts === null ? null : (shared.issueCounts || {})
+    commitCounts = shared.commitCounts === null ? null : (shared.commitCounts || {})
+    prItems = shared.prItems || []
+    issueItems = shared.issueItems || []
+    commitItems = shared.commitItems || []
+    localItems = shared.localItems || []
+    prResponded = issueResponded = commitResponded = localResponded = true
+    prError = issueError = commitError = localError = false
+    // paint fresh, but no re-publish: the poller owns the shared blob and the
+    // subscription below delivers its publishes to this instance already
+    lastGoodMs = Date.now()
+    stateSaveTimer.restart()
+  }
+
   function markFresh() {
     lastGoodMs = Date.now()
+    // only the lease holder publishes, so an adopter's markFresh never writes
+    // its adopted copy over the poller's blob (Main P2 on #9)
+    if (leaseHolder) {
+      SharedFetch.publish({
+        prCounts: prCounts, issueCounts: issueCounts, commitCounts: commitCounts,
+        prItems: prItems, issueItems: issueItems, commitItems: commitItems,
+        localItems: localItems
+      })
+    }
     stateSaveTimer.restart()
   }
 
@@ -394,7 +445,10 @@ Panel {
   // handed over as a single argument, so no shell ever sees it, and the only
   // variable parts are the resolved login and a generated date.
   function searchPath(endpoint, terms) {
-    return "/search/" + endpoint + "?q=" + terms.join("+") + "&per_page=100"
+    // each term is encoded whole (the "+" between terms stays a query AND):
+    // an ISO day range carries "+HH:MM", which a raw join would let GitHub
+    // decode as a space and corrupt the qualifier (Codex P1 on #9)
+    return "/search/" + endpoint + "?q=" + terms.map(encodeURIComponent).join("+") + "&per_page=100"
   }
 
   function authorTerm() {
@@ -405,6 +459,10 @@ Panel {
   // user` has answered. That fetch restarts the burst once it lands.
   function haveLogin() {
     if (login !== "") return true
+    // a sibling instance already resolved the gh identity - adopt it instead
+    // of a second `gh api user` per panel
+    var shared = SharedFetch.login()
+    if (shared !== "") { login = shared; return true }
     if (!loginProc.running) loginProc.running = true
     return false
   }
@@ -453,7 +511,7 @@ Panel {
   }
 
   function nextPrDay() {
-    if (prQueue.length == 0) {
+    if (prQueue.length === 0) {
       prCounts = prPending
       prResponded = true
       prError = false
@@ -537,7 +595,11 @@ Panel {
       localError = false
       return
     }
-    var args = ["timeout", "60", "bash", localScript, String(Math.floor(dayStartMs / 1000))]
+    var args = ["timeout", "60", "bash", localScript]
+    // GitHub counting replaces pushed commits only when the GitHub source is on:
+    // local-only mode must keep every local commit (Codex P2 on #9)
+    if (githubEnabled && countCommits) args.push("--github-mirror")
+    args.push(String(Math.floor(dayStartMs / 1000)))
     for (var i = 0; i < localRepoDirs.length; i++) args.push(localRepoDirs[i])
     localResponded = false
     localProc.command = args
@@ -553,6 +615,7 @@ Panel {
         var name = String(text || "").replace(/^\s+|\s+$/g, "")
         if (name === "" || name.indexOf(" ") !== -1) return
         root.login = name
+        SharedFetch.publishLogin(name)
         if (name.toLowerCase() !== root.authorLogin.toLowerCase()) {
           // The searches still query the configured author — search works
           // under any account that can read the repos — but the operator
@@ -714,7 +777,13 @@ Panel {
     onTriggered: root.persistCounts()
   }
 
-  Component.onCompleted: scheduleRollover()
+  Component.onCompleted: {
+    scheduleRollover()
+    // boot-order siblings: subscribe so the poller's publishes reach this
+    // instance even when they land between this panel's poll ticks
+    SharedFetch.subscribe(adoptShared)
+  }
+  Component.onDestruction: SharedFetch.unsubscribe(adoptShared)
 
   // ---- Row actions ---------------------------------------------------------
 
