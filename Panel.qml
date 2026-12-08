@@ -152,6 +152,14 @@ Panel {
   property bool localResponded: false
 
   property string login: ""
+  // Whose work the widget counts. The author: qualifier and the per-item
+  // filter both use this configured login, never the account `gh api user`
+  // answers with: a machine authed as another account once counted that
+  // account's orgs (600+ PRs from other maintainers, M5 #10332).
+  readonly property string authorLogin: {
+    var configured = String(setting("githubLogin", "joshuaswarren")).replace(/^\s+|\s+$/g, "")
+    return configured === "" ? "joshuaswarren" : configured
+  }
   property real lastGoodMs: 0
 
   readonly property bool githubFailing: githubEnabled
@@ -349,7 +357,7 @@ Panel {
   }
 
   function authorTerm() {
-    return "author:" + encodeURIComponent(login)
+    return "author:" + encodeURIComponent(authorLogin)
   }
 
   // Search queries cannot use @me, so nothing can be fetched before `gh api
@@ -430,6 +438,14 @@ Panel {
         var name = String(text || "").replace(/^\s+|\s+$/g, "")
         if (name === "" || name.indexOf(" ") !== -1) return
         root.login = name
+        if (name !== root.authorLogin) {
+          // The searches still query the configured author — search works
+          // under any account that can read the repos — but the operator
+          // must see that this machine's gh identity is not whose work the
+          // widget counts.
+          console.warn("Shiplog: gh is authenticated as '" + name +
+                       "', counting author '" + root.authorLogin + "'")
+        }
         if (root.githubEnabled) root.startGithubFetches()
       }
     }
@@ -447,7 +463,7 @@ Panel {
       waitForEnd: true
       onStreamFinished: {
         if (!root.searchOk(text)) return
-        root.prItems = Model.normalizeSearchPrs(text)
+        root.prItems = Model.normalizeSearchPrs(text, root.authorLogin)
         root.prResponded = true
         root.prError = false
         root.markFresh()
@@ -462,7 +478,7 @@ Panel {
       waitForEnd: true
       onStreamFinished: {
         if (!root.searchOk(text)) return
-        root.issueItems = Model.normalizeSearchIssues(text)
+        root.issueItems = Model.normalizeSearchIssues(text, root.authorLogin)
         root.issueResponded = true
         root.issueError = false
         root.markFresh()
@@ -477,7 +493,7 @@ Panel {
       waitForEnd: true
       onStreamFinished: {
         if (!root.searchOk(text)) return
-        root.commitItems = Model.normalizeSearchCommits(text)
+        root.commitItems = Model.normalizeSearchCommits(text, root.authorLogin)
         root.commitResponded = true
         root.commitError = false
         root.markFresh()
