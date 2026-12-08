@@ -13,6 +13,11 @@ fi
 since="$1"
 shift
 
+# git's approxidate reads "@<n>" as "n seconds ago", not epoch n, so a raw
+# epoch silently walks a moving cutoff; pass a UTC ISO stamp instead.
+since_iso="$(date -u -d "@$since" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || true)"
+[ -n "$since_iso" ] || since_iso="$since"
+
 for dir in "$@"; do
   [ -d "$dir" ] || continue
   for child in "$dir"/*; do
@@ -31,7 +36,7 @@ for dir in "$@"; do
     while IFS= read -r line; do
       [ -n "$line" ] || continue
       printf '%s\t%s\n' "$line" "$(cd "$child" && pwd)"
-    done < <(git -C "$child" log --all "${exclude[@]}" --no-merges --since="@$since" \
+    done < <(git -C "$child" log --all "${exclude[@]}" --no-merges --since="$since_iso" \
       --author="$email" --max-count=500 --pretty=tformat:'%H%x09%ct%x09%s' 2>/dev/null || true)
   done
 done
