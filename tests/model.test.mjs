@@ -16,7 +16,7 @@ const source = readFileSync(join(root, "Model.js"), "utf8")
 const ctx = vm.createContext({})
 vm.runInNewContext(
   source +
-    "\nthis.M = { dayStartMs: dayStartMs, dayKey: dayKey, normalizeSearchPrs: normalizeSearchPrs," +
+    "\nthis.M = { dayStartMs: dayStartMs, msPerDay: msPerDay, dayKey: dayKey, normalizeSearchPrs: normalizeSearchPrs," +
     " normalizeSearchIssues: normalizeSearchIssues, normalizeSearchCommits: normalizeSearchCommits," +
     " normalizeLocalCommits: normalizeLocalCommits," +
     " mergeItems: mergeItems, groupByRepo: groupByRepo, counts: counts," +
@@ -680,6 +680,20 @@ test("updateStateCache: the backfill writes the recomputed days beside today", (
     { "2026-12-07": { commits: 12, prs: 272, issues: 0, total: 284 } })
   assert.deepEqual(state.days["2026-12-07"], { commits: 12, prs: 272, issues: 0, total: 284 })
   assert.equal(state.days["2026-12-08"].total, 1)
+})
+
+test("the backfill merge spans yesterday: items before today's boundary survive the window clip", () => {
+  // Panel.qml:242 regression — mergeItems over today's dayStart dropped every
+  // item the backfill exists to correct, so yesterday refilled as zero.
+  const todayStart = M.dayStartMs(Date.parse(new Date(2026, 11, 8, 1, 0, 0).toISOString()), "00:00")
+  const yesterdayItem = { type: "pr", ts: Date.parse(new Date(2026, 11, 7, 23, 30, 0).toISOString()), url: "https://github.com/a/b/pull/1" }
+  const todayItem = { type: "pr", ts: Date.parse(new Date(2026, 11, 8, 2, 0, 0).toISOString()), url: "https://github.com/a/b/pull/2" }
+  const clipped = M.mergeItems([[yesterdayItem, todayItem]], todayStart)
+  assert.deepEqual(clipped, [todayItem])
+  const full = M.mergeItems([[yesterdayItem, todayItem]], todayStart - M.msPerDay())
+  const counts = M.dayCounts(full, keyFor(new Date(2026, 11, 8)), "00:00")
+  assert.equal(counts["2026-12-07"].prs, 1, "yesterday's item reaches the backfill")
+  assert.equal(counts["2026-12-08"].prs, 1)
 })
 
 test("dayCounts buckets live items by logical day and refuses days beyond the fetch window", () => {

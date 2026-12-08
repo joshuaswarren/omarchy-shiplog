@@ -5,6 +5,12 @@
 
 var MS_PER_DAY = 86400000
 
+// One day in ms, exported for the panel's window math (QML cannot read the
+// plain var directly).
+function msPerDay() {
+  return MS_PER_DAY
+}
+
 // Single-letter weekday labels, index matching Date.getDay() (0 = Sunday).
 var WEEKDAY_LETTERS = ["S", "M", "T", "W", "T", "F", "S"]
 

@@ -237,10 +237,15 @@ Panel {
   // revision plus the login. A change here (an upgrade, or a different githubLogin)
   // invalidates the stored days in the same read, and the live merge refills the
   // days the search window still covers — the M5 fix for a cached 600+ that never
-  // corrected itself (#10332, #10408).
+  // corrected itself (#10332, #10408). The backfill merges the raw lists against
+  // yesterday's boundary, not the clipped `items`: the search window reaches back
+  // a full day before today's start, and mergeItems over dayStartMs would drop
+  // every item the backfill exists to correct.
   readonly property string cacheTag: "author-scope-2:" + authorLogin
+  readonly property var backfillItems: Model.mergeItems(activeLists(),
+                                                        Model.dayStartMs(Date.now(), dayBoundary) - Model.msPerDay())
   readonly property var stateObject: Model.updateStateCache(stateText, todayKey, todayCounts,
-                                                            cacheTag, Model.dayCounts(items, todayKey, dayBoundary))
+                                                            cacheTag, Model.dayCounts(backfillItems, todayKey, dayBoundary))
   readonly property var weekCells: Model.weekStrip(stateObject, todayKey, dayBoundary) || []
 
   readonly property string updatedLabel: lastGoodMs > 0
