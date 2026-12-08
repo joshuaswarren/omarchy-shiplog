@@ -233,7 +233,14 @@ Panel {
   // ---- Week strip cache. The file is the base; today's cell always comes
   //      from the live counts, so the strip is never a poll behind.
   property string stateText: ""
-  readonly property var stateObject: Model.updateStateCache(stateText, todayKey, todayCounts)
+  // The counting rules the cached numbers were produced under: the author-scope
+  // revision plus the login. A change here (an upgrade, or a different githubLogin)
+  // invalidates the stored days in the same read, and the live merge refills the
+  // days the search window still covers — the M5 fix for a cached 600+ that never
+  // corrected itself (#10332, #10408).
+  readonly property string cacheTag: "author-scope-2:" + authorLogin
+  readonly property var stateObject: Model.updateStateCache(stateText, todayKey, todayCounts,
+                                                            cacheTag, Model.dayCounts(items, todayKey, dayBoundary))
   readonly property var weekCells: Model.weekStrip(stateObject, todayKey, dayBoundary) || []
 
   readonly property string updatedLabel: lastGoodMs > 0

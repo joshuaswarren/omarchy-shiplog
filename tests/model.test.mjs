@@ -20,7 +20,7 @@ vm.runInNewContext(
     " normalizeSearchIssues: normalizeSearchIssues, normalizeSearchCommits: normalizeSearchCommits," +
     " normalizeLocalCommits: normalizeLocalCommits," +
     " mergeItems: mergeItems, groupByRepo: groupByRepo, counts: counts," +
-    " updateStateCache: updateStateCache, weekStrip: weekStrip, markdownRecap: markdownRecap," +
+    " updateStateCache: updateStateCache, dayCounts: dayCounts, weekStrip: weekStrip, markdownRecap: markdownRecap," +
     " recapFilePath: recapFilePath }",
   ctx
 )
@@ -36,6 +36,7 @@ for (const [name, fn] of Object.entries(ctx.M)) {
   M[name] = (...args) => structuredClone(fn(...args))
 }
 const keyFor = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+const TAG = "author-scope-2:joshuaswarren"
 const daysAgoKey = (n) => {
   const d = new Date()
   d.setDate(d.getDate() - n)
@@ -343,15 +344,15 @@ test("counts: mixed types counted, unknown types ignored by total", () => {
 
 test("updateStateCache: empty text starts fresh and stores normalized counts", () => {
   const today = daysAgoKey(0)
-  const state = M.updateStateCache("", today, { commits: 2, prs: 1, issues: 0, total: 3 })
-  assert.deepEqual(state, { version: 1, days: { [today]: { commits: 2, prs: 1, issues: 0, total: 3 } } })
+  const state = M.updateStateCache("", today, { commits: 2, prs: 1, issues: 0, total: 3 }, TAG)
+  assert.deepEqual(state, { version: 2, filter: TAG, days: { [today]: { commits: 2, prs: 1, issues: 0, total: 3 } } })
 })
 
 test("updateStateCache: prior days survive, new day added", () => {
   const yesterday = daysAgoKey(1)
   const today = daysAgoKey(0)
-  const seed = JSON.stringify({ version: 1, days: { [yesterday]: { commits: 1, prs: 0, issues: 0, total: 1 } } })
-  const state = M.updateStateCache(seed, today, { commits: 0, prs: 1, issues: 1, total: 2 })
+  const seed = JSON.stringify({ version: 2, filter: TAG, days: { [yesterday]: { commits: 1, prs: 0, issues: 0, total: 1 } } })
+  const state = M.updateStateCache(seed, today, { commits: 0, prs: 1, issues: 1, total: 2 }, TAG)
   assert.deepEqual(state.days[yesterday], { commits: 1, prs: 0, issues: 0, total: 1 })
   assert.deepEqual(state.days[today], { commits: 0, prs: 1, issues: 1, total: 2 })
   assert.equal(Object.keys(state.days).length, 2)
@@ -380,9 +381,10 @@ test("updateStateCache: prunes keys older than 14 days, keeps 13", () => {
 test("updateStateCache: corrupt text and null degrade to a fresh state", () => {
   const today = daysAgoKey(0)
   for (const bad of ["{not json", "[1,2,3]", '"a string"', null]) {
-    const state = M.updateStateCache(bad, today, { commits: 1, prs: 1, issues: 1, total: 3 })
+    const state = M.updateStateCache(bad, today, { commits: 1, prs: 1, issues: 1, total: 3 }, TAG)
     assert.deepEqual(Object.keys(state.days), [today])
-    assert.equal(state.version, 1)
+    assert.equal(state.version, 2)
+    assert.equal(state.filter, TAG)
   }
 })
 
@@ -632,4 +634,69 @@ test("author logins compare without case: a JoshuaSWarren config matches canonic
   const got = M.normalizeSearchCommits(commits, "joshuaswarren")
   assert.equal(got.length, 1)
   assert.equal(got[0].title, "mixed case commit")
+})
+
+// ---- cache filter tag (#10332 / #10408) ------------------------------------
+// Days counted under a different filter (the pre-fix org-wide scope, or a
+// different githubLogin) are not comparable with author-scoped counts: a tag
+// change invalidates the stored days, and the live merge backfills the days
+// the search window still covers.
+
+test("updateStateCache: a filter tag change drops every stored day and stamps the new tag", () => {
+  const stale = JSON.stringify({
+    version: 1,
+    days: { "2026-12-07": { commits: 200, prs: 400, issues: 3, total: 603 },
+            "2026-12-06": { commits: 1, prs: 1, issues: 0, total: 2 } },
+  })
+  const state = M.updateStateCache(stale, "2026-12-08",
+    { commits: 2, prs: 1, issues: 0, total: 3 }, "author-scope-2:joshuaswarren", null)
+  assert.deepEqual(state.days, {
+    "2026-12-08": { commits: 2, prs: 1, issues: 0, total: 3 },
+  })
+  assert.equal(state.filter, "author-scope-2:joshuaswarren")
+  assert.equal(state.version, 2)
+})
+
+test("updateStateCache: an untagged legacy cache invalidates too", () => {
+  const legacy = JSON.stringify({ version: 1, days: { "2026-12-07": { commits: 9, prs: 600, issues: 0, total: 609 } } })
+  const state = M.updateStateCache(legacy, "2026-12-08",
+    { commits: 0, prs: 0, issues: 0, total: 0 }, "author-scope-2:joshuaswarren", null)
+  assert.equal(state.days["2026-12-07"], undefined)
+  assert.equal(state.filter, "author-scope-2:joshuaswarren")
+})
+
+test("updateStateCache: the same tag keeps earlier days", () => {
+  const same = JSON.stringify({ version: 2, filter: "author-scope-2:joshuaswarren",
+    days: { "2026-12-06": { commits: 1, prs: 2, issues: 0, total: 3 } } })
+  const state = M.updateStateCache(same, "2026-12-08",
+    { commits: 1, prs: 0, issues: 0, total: 1 }, "author-scope-2:joshuaswarren", null)
+  assert.deepEqual(state.days["2026-12-06"], { commits: 1, prs: 2, issues: 0, total: 3 })
+  assert.equal(state.days["2026-12-08"].total, 1)
+})
+
+test("updateStateCache: the backfill writes the recomputed days beside today", () => {
+  const state = M.updateStateCache("{}", "2026-12-08",
+    { commits: 1, prs: 0, issues: 0, total: 1 }, "author-scope-2:joshuaswarren",
+    { "2026-12-07": { commits: 12, prs: 272, issues: 0, total: 284 } })
+  assert.deepEqual(state.days["2026-12-07"], { commits: 12, prs: 272, issues: 0, total: 284 })
+  assert.equal(state.days["2026-12-08"].total, 1)
+})
+
+test("dayCounts buckets live items by logical day and refuses days beyond the fetch window", () => {
+  const mk = (y, m, d, hh) => ({ type: "x", ts: new Date(y, m - 1, d, hh, 0, 0).getTime() })
+  const items = [
+    { type: "pr", ts: new Date(2026, 11, 8, 2, 0, 0).getTime() },
+    { type: "commit", ts: new Date(2026, 11, 8, 20, 0, 0).getTime() },
+    { type: "pr", ts: new Date(2026, 11, 7, 23, 30, 0).getTime() },
+    { type: "issue", ts: new Date(2026, 11, 5, 12, 0, 0).getTime() }, // three days back: outside the window
+    { type: "pr", ts: NaN },
+  ]
+  const counts = M.dayCounts(items, keyFor(new Date(2026, 11, 8)), "00:00")
+  assert.ok(counts["2026-12-08"], "today present")
+  assert.ok(counts["2026-12-07"], "yesterday present")
+  assert.equal(counts["2026-12-05"], undefined)
+  assert.equal(counts["2026-12-08"].total, 2)
+  assert.equal(counts["2026-12-08"].commits, 1)
+  assert.equal(counts["2026-12-08"].prs, 1)
+  assert.equal(counts["2026-12-07"].prs, 1)
 })
