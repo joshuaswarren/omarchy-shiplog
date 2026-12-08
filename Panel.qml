@@ -430,6 +430,15 @@ Panel {
     ]
   }
 
+  // A var property only signals on assignment: writing map[day] in place left
+  // windowTotals at {}, so the bar fell back to the 100-item page and the
+  // backfill never wrote yesterday. Every count therefore lands in a new object.
+  function withCount(map, day, total) {
+    var next = Object.assign({}, map)
+    next[day] = Number(total) || 0
+    return next
+  }
+
   function startPrFetch() {
     if (prProc.running || !haveLogin()) return
     prQueue = windowDays()
@@ -562,7 +571,7 @@ Panel {
       onStreamFinished: {
         if (!root.searchOk(text)) return
         var parsed = JSON.parse(String(text))
-        root.prCounts[root.prDay] = Number(parsed.total_count) || 0
+        root.prCounts = root.withCount(root.prCounts, root.prDay, parsed.total_count)
         // The detail view shows the newest page of today's items; per-day
         // counts above 100 come from total_count, never from items.length.
         if (root.prDay === Model.dayKey(root.dayStartMs, root.dayBoundary))
@@ -580,7 +589,7 @@ Panel {
       onStreamFinished: {
         if (!root.searchOk(text)) return
         var parsed = JSON.parse(String(text))
-        root.issueCounts[root.issueDay] = Number(parsed.total_count) || 0
+        root.issueCounts = root.withCount(root.issueCounts, root.issueDay, parsed.total_count)
         if (root.issueDay === Model.dayKey(root.dayStartMs, root.dayBoundary))
           root.issueItems = Model.normalizeSearchIssues(text, root.authorLogin)
         root.nextIssueDay()
@@ -596,7 +605,7 @@ Panel {
       onStreamFinished: {
         if (!root.searchOk(text)) return
         var parsed = JSON.parse(String(text))
-        root.commitCounts[root.commitDay] = Number(parsed.total_count) || 0
+        root.commitCounts = root.withCount(root.commitCounts, root.commitDay, parsed.total_count)
         if (root.commitDay === Model.dayKey(root.dayStartMs, root.dayBoundary))
           root.commitItems = Model.normalizeSearchCommits(text, root.authorLogin)
         root.nextCommitDay()
